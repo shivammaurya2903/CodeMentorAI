@@ -218,7 +218,19 @@ textarea:focus-visible {
   display: none;
 }
 
+.workspace-tabs {
+  display: none;
+}
+
 @media (max-width: 1024px) {
+  :root {
+    --page-padding: 1.25rem;
+  }
+
+  .workspace-tabs {
+    display: flex !important;
+  }
+
   .c-workspace-grid {
     grid-template-columns: 1fr !important;
   }

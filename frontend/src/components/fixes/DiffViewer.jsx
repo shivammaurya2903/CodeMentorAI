@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { CheckCircle2, Copy, Download, X, FileCode } from 'lucide-react';
 import { Button, IconButton } from '../ui/Button';
 import { Badge } from '../ui/Card';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 
 export function DiffViewer({ changeRequest, onApply, onReject, onClose }) {
   const [copied, setCopied] = useState(false);
+  const dialogRef = useDialogFocus(Boolean(changeRequest), onClose);
+  const titleId = useId();
 
   if (!changeRequest) return null;
 
@@ -42,8 +45,14 @@ export function DiffViewer({ changeRequest, onApply, onReject, onClose }) {
         padding: '1.5rem',
       }}
       onClick={onClose}
+      role="presentation"
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         style={{
           backgroundColor: 'var(--surface-elevated)',
           border: '1px solid var(--border-strong)',
@@ -73,11 +82,14 @@ export function DiffViewer({ changeRequest, onApply, onReject, onClose }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             <FileCode size={22} style={{ color: 'var(--primary)' }} />
             <div>
-              <h3 style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--fw-bold)', margin: 0, color: 'var(--text)' }}>
+              <h3 id={titleId} style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--fw-bold)', margin: 0, color: 'var(--text)' }}>
                 Proposed Code Patch: {filePath}
               </h3>
               <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', margin: 0, marginTop: '0.15rem' }}>
                 {reason}
+              </p>
+              <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', margin: 0, marginTop: '0.25rem' }}>
+                Preview only. No changes are pushed to GitHub.
               </p>
             </div>
           </div>
@@ -173,7 +185,7 @@ export function DiffViewer({ changeRequest, onApply, onReject, onClose }) {
             </Button>
 
             <Button variant="primary" size="md" icon={CheckCircle2} onClick={() => onApply(proposedCode)}>
-              Apply Changes
+              Apply to Preview
             </Button>
           </div>
         </div>

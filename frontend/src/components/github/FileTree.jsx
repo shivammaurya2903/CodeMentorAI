@@ -4,11 +4,22 @@ import { Folder, FolderOpen, ChevronRight, ChevronDown, FileCode2 } from 'lucide
 export function FileTreeItem({ node, activeFile, onSelectFile }) {
   const [isOpen, setIsOpen] = useState(false);
 
+  const activateOnKey = (event, action) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      action();
+    }
+  };
+
   if (node.type === 'folder') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column' }}>
         <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={isOpen}
           onClick={() => setIsOpen(!isOpen)}
+          onKeyDown={(event) => activateOnKey(event, () => setIsOpen(!isOpen))}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -49,7 +60,11 @@ export function FileTreeItem({ node, activeFile, onSelectFile }) {
 
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-current={isSelected ? 'true' : undefined}
       onClick={() => onSelectFile(node.path)}
+      onKeyDown={(event) => activateOnKey(event, () => onSelectFile(node.path))}
       style={{
         display: 'flex',
         alignItems: 'center',

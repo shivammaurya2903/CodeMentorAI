@@ -1,5 +1,5 @@
 import React from 'react';
-import { Menu, Github, Sparkles, LogOut, User } from 'lucide-react';
+import { Menu, Github, Sparkles, LogOut } from 'lucide-react';
 import { useGithubAuth } from '../../context/GithubAuthContext';
 import { Button, IconButton } from '../ui/Button';
 import { Badge } from '../ui/Card';
@@ -9,14 +9,17 @@ export function TopBar({ onOpenMobileNav, pageTitle = 'Dashboard' }) {
 
   return (
     <header
+      className="app-topbar"
       style={{
-        height: '64px',
+        minHeight: '64px',
         backgroundColor: 'var(--surface)',
         borderBottom: '1px solid var(--border)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 var(--page-padding)',
+        flexWrap: 'wrap',
+        rowGap: '0.5rem',
+        padding: '0.5rem var(--page-padding)',
         position: 'sticky',
         top: 0,
         zIndex: 'var(--z-sticky)',
@@ -33,13 +36,13 @@ export function TopBar({ onOpenMobileNav, pageTitle = 'Dashboard' }) {
             onClick={onOpenMobileNav}
           />
         </div>
-        <h1 style={{ fontSize: 'var(--text-xl)', fontWeight: 'var(--fw-bold)', color: 'var(--text)', margin: 0 }}>
+        <div style={{ fontSize: 'var(--text-xl)', fontWeight: 'var(--fw-bold)', color: 'var(--text)', margin: 0 }}>
           {pageTitle}
-        </h1>
+        </div>
       </div>
 
       {/* Right: GitHub Status & Quick CTA */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '1rem' }}>
         {connected ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             {/* User avatar and info */}

@@ -28,6 +28,38 @@ router.post('/', asyncHandler(async (req, res) => {
   res.json(result);
 }));
 
+// POST /api/analysis/security/batch { repo, files: [{ path, content }] }
+// Deterministic static scan across many files in a single request (no AI calls).
+router.post('/security/batch', asyncHandler(async (req, res) => {
+  const { files } = req.body;
+
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new AppError('A non-empty files array is required', 400, 'VALIDATION_ERROR');
+  }
+
+  const MAX_BATCH_FILES = 100;
+  const MAX_FILE_LENGTH = 200000;
+
+  if (files.length > MAX_BATCH_FILES) {
+    throw new AppError(`Too many files. Maximum ${MAX_BATCH_FILES} per batch scan.`, 413, 'PAYLOAD_TOO_LARGE');
+  }
+
+  const findings = [];
+  let scanned = 0;
+  let skipped = 0;
+
+  for (const file of files) {
+    if (!file || typeof file.path !== 'string' || typeof file.content !== 'string' || file.content.length > MAX_FILE_LENGTH) {
+      skipped++;
+      continue;
+    }
+    findings.push(...runStaticSecurityScan(file.content, file.path));
+    scanned++;
+  }
+
+  res.json({ scanned, skipped, findings });
+}));
+
 // POST /api/analysis/security { repo: 'owner/repo', code, filePath }
 router.post('/security', asyncHandler(async (req, res) => {
   const { code, filePath = 'file.js' } = req.body;

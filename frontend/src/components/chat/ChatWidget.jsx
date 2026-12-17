@@ -6,6 +6,9 @@ import { AnswerModeSelector } from './AnswerModeSelector';
 import { IconButton } from '../ui/Button';
 import { aiService } from '../../services/aiService';
 
+const DEFAULT_MESSAGE = "Hey! I'm your AI Code Mentor. Ask me anything about your code, debugging, refactoring, or best practices!";
+const MAX_PERSISTED_MESSAGES = 50;
+
 export function ChatWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -13,21 +16,22 @@ export function ChatWidget() {
   const [messages, setMessages] = useState(() => {
     try {
       const saved = localStorage.getItem('ai_chat_history');
-      return saved
-        ? JSON.parse(saved)
-        : [
-            {
-              sender: 'ai',
-              content:
-                "Hey! 👋 I'm your AI Code Mentor. Ask me anything about your code, debugging, refactoring, or best practices!",
-              timestamp: Date.now(),
-            },
-          ];
+      const parsed = saved ? JSON.parse(saved) : null;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.slice(-MAX_PERSISTED_MESSAGES);
+      }
+      return [
+        {
+          sender: 'ai',
+          content: DEFAULT_MESSAGE,
+          timestamp: Date.now(),
+        },
+      ];
     } catch {
       return [
         {
           sender: 'ai',
-          content: "Hey! 👋 I'm your AI Code Mentor. Ask me anything about your code!",
+          content: DEFAULT_MESSAGE,
           timestamp: Date.now(),
         },
       ];
@@ -38,7 +42,7 @@ export function ChatWidget() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('ai_chat_history', JSON.stringify(messages));
+      localStorage.setItem('ai_chat_history', JSON.stringify(messages.slice(-MAX_PERSISTED_MESSAGES)));
     } catch {
       // Silently ignore localStorage quota/permission errors
     }
@@ -46,6 +50,21 @@ export function ChatWidget() {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, isOpen]);
+
+  useEffect(() => {
+    const handleLogout = () => {
+      setMessages([
+        {
+          sender: 'ai',
+          content: DEFAULT_MESSAGE,
+          timestamp: Date.now(),
+        },
+      ]);
+    };
+
+    window.addEventListener('codementor:auth-logout', handleLogout);
+    return () => window.removeEventListener('codementor:auth-logout', handleLogout);
+  }, []);
 
   const handleSendMessage = async (text) => {
     const userMsg = { sender: 'user', content: text, timestamp: Date.now() };
@@ -106,7 +125,7 @@ export function ChatWidget() {
     } catch (err) {
       const errorMsg = {
         sender: 'ai',
-        content: `❌ Could not reach AI Service: ${err.message}`,
+        content: `Could not reach AI Service: ${err.message}`,
         timestamp: Date.now(),
       };
       setMessages((prev) => [...prev, errorMsg]);
@@ -204,7 +223,7 @@ export function ChatWidget() {
                   <h4 style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--fw-bold)', color: 'var(--text)', margin: 0 }}>
                     AI Code Mentor
                   </h4>
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--success)', fontWeight: 500 }}>● Active Assistant</div>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--success)', fontWeight: 500 }}>Active Assistant</div>
                 </div>
               </div>
 
@@ -215,7 +234,7 @@ export function ChatWidget() {
             </div>
 
             {/* Persona Selector Bar */}
-            <div style={{ paddingTop: '0.2rem', borderTop: '1px border-subtle' }}>
+            <div style={{ paddingTop: '0.2rem', borderTop: '1px solid var(--border)' }}>
               <AnswerModeSelector selectedMode={mode} onSelectMode={setMode} />
             </div>
           </div>

@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Sparkles, Code2, FolderGit2, ArrowRight, ShieldCheck, Zap, Layers } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { Card, Badge } from '../components/ui/Card';
-import { PageHeader } from '../components/ui/PageHeader';
 import { GithubConnect } from '../components/github/GithubConnect';
+import { withRepo } from '../utils/repoSelection';
 
 export function HomePage() {
   const navigate = useNavigate();
@@ -21,7 +21,7 @@ export function HomePage() {
       title: 'GitHub Repo Review',
       description: 'Browse repository file trees, inspect AST contexts, and execute automated deep fixes.',
       icon: FolderGit2,
-      action: () => navigate('/workspace'),
+      action: () => navigate(withRepo('/workspace')),
       btnText: 'Open Workbench',
     },
     {
@@ -66,7 +66,7 @@ export function HomePage() {
           <Button variant="primary" size="lg" icon={Sparkles} onClick={() => navigate('/review')}>
             Start AI Code Review
           </Button>
-          <Button variant="secondary" size="lg" icon={FolderGit2} onClick={() => navigate('/workspace')}>
+          <Button variant="secondary" size="lg" icon={FolderGit2} onClick={() => navigate(withRepo('/workspace'))}>
             Explore Repository Workbench
           </Button>
         </div>

@@ -45,9 +45,20 @@ export function Card({
 
   const isInteractive = hoverable || variant === 'interactive' || Boolean(onClick);
 
+  const handleKeyDown = (event) => {
+    if (!onClick) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onClick(event);
+    }
+  };
+
   return (
     <div
       onClick={onClick}
+      onKeyDown={handleKeyDown}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
       style={{
         borderRadius: 'var(--radius-lg)',
         padding: '1.5rem',

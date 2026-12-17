@@ -7,40 +7,28 @@ import { useGithubAuth } from '../context/GithubAuthContext';
 
 export function GithubSuccessPage() {
   const navigate = useNavigate();
-  const { refreshStatus, setConnected } = useGithubAuth();
+  const { refreshStatus } = useGithubAuth();
 
   useEffect(() => {
     let isMounted = true;
+    let timer = null;
 
-    // Immediately mark connected to prevent race conditions on fast redirects
-    if (setConnected) {
-      setConnected(true);
-    }
-    localStorage.setItem('gh_connected', 'true');
-
-    // Refresh context status asynchronously
-    refreshStatus();
-
-    const timer = setTimeout(async () => {
-      await refreshStatus();
-      if (isMounted) {
-        window.location.href = '/workspace';
-      }
-    }, 1200);
+    refreshStatus().finally(() => {
+      if (!isMounted) return;
+      timer = setTimeout(() => {
+        navigate('/workspace', { replace: true });
+      }, 1200);
+    });
 
     return () => {
       isMounted = false;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     };
-  }, [refreshStatus, setConnected]);
+  }, [navigate, refreshStatus]);
 
   const handleOpenWorkbench = async () => {
-    if (setConnected) {
-      setConnected(true);
-    }
-    localStorage.setItem('gh_connected', 'true');
     await refreshStatus();
-    window.location.href = '/workspace';
+    navigate('/workspace', { replace: true });
   };
 
   return (
@@ -66,9 +54,9 @@ export function GithubSuccessPage() {
           OAuth Session Established
         </Badge>
 
-        <h2 style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--fw-extrabold)', marginBottom: '0.6rem', color: 'var(--text)' }}>
+        <h1 style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--fw-extrabold)', marginBottom: '0.6rem', color: 'var(--text)' }}>
           GitHub Connection Successful!
-        </h2>
+        </h1>
 
         <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-md)', lineHeight: 'var(--lh-relaxed)', marginBottom: '1.5rem' }}>
           Your GitHub account is linked. Redirecting you to the Repository Workbench in a moment...

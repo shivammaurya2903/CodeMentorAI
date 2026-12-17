@@ -24,7 +24,7 @@ export function normalizeAnalysisResponse(data = {}) {
     fixed_code: data.fixed_code || data.refactored_code || '',
     refactored_code: data.fixed_code || data.refactored_code || '',
     issues,
-    score: typeof data.score === 'number' ? data.score : 80,
+    score: typeof data.score === 'number' ? data.score : null,
     summary: data.summary || data.analysis || 'Code analysis complete.',
   };
 }
@@ -59,7 +59,9 @@ export function normalizeChatResponse(data = {}) {
           parsed.improved_code = nested.improved_code;
         }
       }
-    } catch {}
+    } catch {
+      // Ignore invalid nested JSON in AI reply text
+    }
   }
 
   return {

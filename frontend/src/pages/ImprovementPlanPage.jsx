@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Sparkles, RefreshCw } from 'lucide-react';
 import { githubService } from '../services/githubService';
+import { getRepoFromSearch } from '../utils/repoSelection';
 import { Button } from '../components/ui/Button';
 import { Badge, Card } from '../components/ui/Card';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -9,18 +10,18 @@ import { ErrorState, Skeleton, EmptyState } from '../components/ui/EmptyState';
 
 export function ImprovementPlanPage() {
   const [searchParams] = useSearchParams();
-  const repoParam = searchParams.get('repo');
+  const repoParam = getRepoFromSearch(searchParams);
 
   const [loading, setLoading] = useState(false);
   const [planData, setPlanData] = useState(null);
   const [error, setError] = useState(null);
 
-  const fetchPlan = async (repoName) => {
+  const fetchPlan = async (repoName, forceIndex = false) => {
     if (!repoName) return;
     setLoading(true);
     setError(null);
     try {
-      await githubService.indexRepository(repoName);
+      await githubService.ensureRepositoryIndexed(repoName, { force: forceIndex });
       const data = await githubService.getImprovementPlan(repoName);
       setPlanData(data);
     } catch (err) {
@@ -38,10 +39,10 @@ export function ImprovementPlanPage() {
   }, [repoParam]);
 
   const categories = [
-    { title: 'P0 — Immediate Fixes', key: 'immediate', variant: 'danger' },
-    { title: 'P1 — Short Term Priority', key: 'shortTerm', variant: 'warning' },
-    { title: 'P2 — Medium Term Architecture', key: 'mediumTerm', variant: 'primary' },
-    { title: 'P3 — Long Term Growth & Observability', key: 'longTerm', variant: 'info' },
+    { title: 'P0 - Immediate Fixes', key: 'immediate', variant: 'danger' },
+    { title: 'P1 - Short Term Priority', key: 'shortTerm', variant: 'warning' },
+    { title: 'P2 - Medium Term Architecture', key: 'mediumTerm', variant: 'primary' },
+    { title: 'P3 - Long Term Growth & Observability', key: 'longTerm', variant: 'info' },
   ];
 
   return (
@@ -56,7 +57,7 @@ export function ImprovementPlanPage() {
         }
         actions={
           repoParam ? (
-            <Button variant="primary" size="md" icon={RefreshCw} isLoading={loading} onClick={() => fetchPlan(repoParam)}>
+            <Button variant="primary" size="md" icon={RefreshCw} isLoading={loading} onClick={() => fetchPlan(repoParam, true)}>
               Generate New Plan
             </Button>
           ) : null

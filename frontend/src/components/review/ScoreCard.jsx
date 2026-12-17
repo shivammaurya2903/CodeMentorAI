@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, ShieldCheck, Zap, Code } from 'lucide-react';
+import { Award } from 'lucide-react';
 import { Card, Badge } from '../ui/Card';
 
 export function ScoreCard({ score = 0, summary = '' }) {

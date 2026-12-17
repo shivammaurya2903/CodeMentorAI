@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useGithubAuth } from '../context/GithubAuthContext';
 import { AlertCircle, Loader2, CheckCircle } from 'lucide-react';
-import { Card, Badge } from '../components/ui/Card';
+import { Card } from '../components/ui/Card';
 import { Skeleton } from '../components/ui/EmptyState';
 
 export function GithubCallbackPage() {
@@ -34,7 +34,10 @@ export function GithubCallbackPage() {
       if (connected === '1') {
         try {
           if (mounted) setStatus('loading');
-          await refreshStatus();
+          const isConnected = await refreshStatus();
+          if (!isConnected) {
+            throw new Error('GitHub session verification failed.');
+          }
           if (mounted) {
             setStatus('success');
             navigate('/auth/github/success', { replace: true });
@@ -52,7 +55,10 @@ export function GithubCallbackPage() {
       // No connected flag - try to refresh status anyway
       try {
         if (mounted) setStatus('loading');
-        await refreshStatus();
+        const isConnected = await refreshStatus();
+        if (!isConnected) {
+          throw new Error('GitHub session verification failed.');
+        }
         if (mounted) {
           setStatus('success');
           navigate('/auth/github/success', { replace: true });

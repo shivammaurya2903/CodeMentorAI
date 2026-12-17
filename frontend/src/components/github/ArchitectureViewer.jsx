@@ -1,5 +1,5 @@
 import React from 'react';
-import { Layers, Server, Shield, Cpu, TestTube2, Database, Terminal } from 'lucide-react';
+import { Layers, Server, Cpu, TestTube2, Terminal } from 'lucide-react';
 import { Card, Badge } from '../ui/Card';
 
 export function ArchitectureViewer({ index, className = '', style = {} }) {

@@ -1,6 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useId } from 'react';
 import { X } from 'lucide-react';
 import { IconButton } from './Button';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 
 export function Modal({
   isOpen,
@@ -12,21 +13,8 @@ export function Modal({
   className = '',
   style = {},
 }) {
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-      window.addEventListener('keydown', handleKeyDown);
-    }
-    return () => {
-      document.body.style.overflow = 'unset';
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, onClose]);
+  const dialogRef = useDialogFocus(isOpen, onClose);
+  const titleId = useId();
 
   if (!isOpen) return null;
 
@@ -44,10 +32,15 @@ export function Modal({
         padding: '1.5rem',
       }}
       onClick={onClose}
-      role="dialog"
-      aria-modal="true"
+      role="presentation"
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
+        aria-label={title ? undefined : 'Dialog'}
+        tabIndex={-1}
         style={{
           width: '100%',
           maxWidth,
@@ -75,7 +68,7 @@ export function Modal({
             justifyContent: 'space-between',
           }}
         >
-          <h3 style={{ fontSize: 'var(--text-xl)', fontWeight: 'var(--fw-bold)', color: 'var(--text)' }}>
+          <h3 id={titleId} style={{ fontSize: 'var(--text-xl)', fontWeight: 'var(--fw-bold)', color: 'var(--text)' }}>
             {title}
           </h3>
           <IconButton icon={X} title="Close dialog" onClick={onClose} size="sm" />

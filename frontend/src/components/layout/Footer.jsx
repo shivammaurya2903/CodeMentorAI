@@ -1,12 +1,15 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
-import { Sparkles, Github, Code, FolderGit2, Shield, Activity, ExternalLink, Heart } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Github, ExternalLink } from 'lucide-react';
 import { Badge } from '../ui/Card';
 import { useGithubAuth } from '../../context/GithubAuthContext';
+import { getSelectedRepo, withRepo } from '../../utils/repoSelection';
 
 export function Footer() {
   const currentYear = new Date().getFullYear();
   const { connected, user, connectGitHub } = useGithubAuth();
+  const [searchParams] = useSearchParams();
+  const activeRepo = searchParams.get('repo') || getSelectedRepo();
 
   return (
     <footer
@@ -103,22 +106,22 @@ export function Footer() {
               Product
             </h4>
             <nav style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }} aria-label="Product links">
-              <Link to="/" style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
+              <Link to={withRepo('/', activeRepo)} style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
                 Dashboard Overview
               </Link>
-              <Link to="/review" style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
+              <Link to={withRepo('/review', activeRepo)} style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
                 AI Code Review
               </Link>
-              <Link to="/workspace" style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
+              <Link to={withRepo('/workspace', activeRepo)} style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
                 Repository Workbench
               </Link>
-              <Link to="/security" style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
+              <Link to={withRepo('/security', activeRepo)} style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
                 Security Engine
               </Link>
-              <Link to="/health" style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
+              <Link to={withRepo('/health', activeRepo)} style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
                 Health Scorecard
               </Link>
-              <Link to="/improve-plan" style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
+              <Link to={withRepo('/improve-plan', activeRepo)} style={{ color: 'var(--text-muted)', fontSize: 'var(--text-base)' }} className="c-footer-link">
                 Improvement Plan
               </Link>
             </nav>

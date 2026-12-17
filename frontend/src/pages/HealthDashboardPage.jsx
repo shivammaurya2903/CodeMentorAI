@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Activity, ShieldCheck, Cpu, TestTube2, Layers, Download, CheckCircle2, RefreshCw } from 'lucide-react';
 import { githubService } from '../services/githubService';
+import { getRepoFromSearch } from '../utils/repoSelection';
 import { Button } from '../components/ui/Button';
 import { Badge, Card } from '../components/ui/Card';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -9,18 +10,18 @@ import { ErrorState, Skeleton, EmptyState } from '../components/ui/EmptyState';
 
 export function HealthDashboardPage() {
   const [searchParams] = useSearchParams();
-  const repoParam = searchParams.get('repo');
+  const repoParam = getRepoFromSearch(searchParams);
 
   const [scorecard, setScorecard] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const fetchScorecard = async (repoName) => {
+  const fetchScorecard = async (repoName, forceIndex = false) => {
     if (!repoName) return;
     setLoading(true);
     setError(null);
     try {
-      await githubService.indexRepository(repoName);
+      await githubService.ensureRepositoryIndexed(repoName, { force: forceIndex });
       const data = await githubService.getHealthScorecard(repoName);
       setScorecard(data);
     } catch (err) {
@@ -61,7 +62,7 @@ export function HealthDashboardPage() {
         actions={
           repoParam ? (
             <div style={{ display: 'flex', gap: '0.75rem' }}>
-              <Button variant="secondary" size="md" icon={RefreshCw} isLoading={loading} onClick={() => fetchScorecard(repoParam)}>
+              <Button variant="secondary" size="md" icon={RefreshCw} isLoading={loading} onClick={() => fetchScorecard(repoParam, true)}>
                 Re-Scan Project
               </Button>
               <a

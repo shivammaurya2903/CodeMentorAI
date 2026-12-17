@@ -1,6 +1,9 @@
 import { api } from './api';
 import { API_BASE_URL } from '../utils/apiConfig';
+import { getLanguageFromPath } from '../utils/language';
 import { normalizeReviewResponse, normalizeAnalysisResponse } from './aiService';
+
+const indexingRequests = new Map();
 
 export const githubService = {
   async getStatus() {
@@ -37,7 +40,7 @@ export const githubService = {
     return data.content || '';
   },
 
-  async analyzeRepoFile(repoFullName, filePath, type = 'review', language = 'javascript') {
+  async analyzeRepoFile(repoFullName, filePath, type = 'review', language = getLanguageFromPath(filePath)) {
     const raw = await api.post('/api/github/analyze-file', {
       repo: repoFullName,
       filePath,
@@ -69,6 +72,31 @@ export const githubService = {
     return api.get(`/api/repository/status?repo=${encodeURIComponent(repoFullName)}`);
   },
 
+  async ensureRepositoryIndexed(repoFullName, { force = false } = {}) {
+    if (!repoFullName) return null;
+
+    if (!force) {
+      try {
+        const status = await this.getRepositoryStatus(repoFullName);
+        if (status?.indexed) {
+          return status;
+        }
+      } catch {
+        // If status is unavailable, fall through to indexing.
+      }
+    }
+
+    if (indexingRequests.has(repoFullName)) {
+      return indexingRequests.get(repoFullName);
+    }
+
+    const request = this.indexRepository(repoFullName).finally(() => {
+      indexingRequests.delete(repoFullName);
+    });
+    indexingRequests.set(repoFullName, request);
+    return request;
+  },
+
   async searchRepository(repoFullName, query, searchTypes = ['file', 'symbol', 'text']) {
     return api.post('/api/repository/search', { repo: repoFullName, query, searchTypes });
   },
@@ -76,6 +104,10 @@ export const githubService = {
   // Advanced Analysis Engines
   async runSecurityScan(repoFullName, code, filePath) {
     return api.post('/api/analysis/security', { repo: repoFullName, code, filePath });
+  },
+
+  async runBatchStaticSecurityScan(repoFullName, files) {
+    return api.post('/api/analysis/security/batch', { repo: repoFullName, files });
   },
 
   async runPerformanceScan(code, filePath) {

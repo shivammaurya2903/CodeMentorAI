@@ -1,6 +1,5 @@
 import React, { useRef, useState } from 'react';
 import { Trash2, Copy, Check, Code2 } from 'lucide-react';
-import { IconButton } from '../ui/Button';
 
 export function CodeEditor({ value = '', onChange, placeholder = 'Paste your code here...', rows = 16, language = 'javascript' }) {
   const [copied, setCopied] = useState(false);

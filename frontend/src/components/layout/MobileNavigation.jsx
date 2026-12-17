@@ -1,12 +1,15 @@
 import React, { useEffect } from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useSearchParams } from 'react-router-dom';
 import { X, LayoutDashboard, Code, FolderGit2, Shield, Activity, Sparkles, Github, LogOut } from 'lucide-react';
 import { useGithubAuth } from '../../context/GithubAuthContext';
+import { getSelectedRepo, withRepo } from '../../utils/repoSelection';
 import { Button, IconButton } from '../ui/Button';
 import { Badge } from '../ui/Card';
 
 export function MobileNavigation({ isOpen, onClose }) {
   const { connected, user, login, connectGitHub, logout } = useGithubAuth();
+  const [searchParams] = useSearchParams();
+  const activeRepo = searchParams.get('repo') || getSelectedRepo();
 
   useEffect(() => {
     if (isOpen) {
@@ -92,7 +95,7 @@ export function MobileNavigation({ isOpen, onClose }) {
               return (
                 <NavLink
                   key={item.to}
-                  to={item.to}
+                  to={withRepo(item.to, activeRepo)}
                   onClick={onClose}
                   style={({ isActive }) => ({
                     display: 'flex',

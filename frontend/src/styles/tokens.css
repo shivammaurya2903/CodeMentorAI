@@ -21,6 +21,7 @@
   --primary: #38bdf8;
   --primary-hover: #0284c7;
   --primary-subtle: rgba(56, 189, 248, 0.14);
+  --primary-border: rgba(56, 189, 248, 0.35);
   --accent: #818cf8;
   --accent-hover: #6366f1;
   --accent-subtle: rgba(129, 140, 248, 0.14);
@@ -29,6 +30,7 @@
   --success: #22c55e;
   --success-hover: #16a34a;
   --success-subtle: rgba(34, 197, 94, 0.14);
+  --success-border: rgba(34, 197, 94, 0.35);
   --warning: #f59e0b;
   --warning-hover: #d97706;
   --warning-subtle: rgba(245, 158, 11, 0.14);
@@ -149,6 +151,7 @@ html.light {
   --primary: #0284c7;
   --primary-hover: #0369a1;
   --primary-subtle: rgba(2, 132, 199, 0.1);
+  --primary-border: rgba(2, 132, 199, 0.35);
 
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.08);
   --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.1);

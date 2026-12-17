@@ -35,9 +35,9 @@ export function GithubErrorPage() {
           Authorization Incomplete
         </Badge>
 
-        <h2 style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--fw-extrabold)', marginBottom: '0.6rem', color: 'var(--text)' }}>
+        <h1 style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--fw-extrabold)', marginBottom: '0.6rem', color: 'var(--text)' }}>
           GitHub Connection Cancelled
-        </h2>
+        </h1>
 
         <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-md)', lineHeight: 'var(--lh-relaxed)', marginBottom: '2rem' }}>
           {reason}

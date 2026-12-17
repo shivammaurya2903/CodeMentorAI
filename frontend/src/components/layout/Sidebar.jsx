@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useSearchParams } from 'react-router-dom';
 import {
   LayoutDashboard,
   Code,
@@ -14,12 +14,15 @@ import {
 } from 'lucide-react';
 import { useGithubAuth } from '../../context/GithubAuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { getSelectedRepo, withRepo } from '../../utils/repoSelection';
 import { Badge } from '../ui/Card';
 import { Button } from '../ui/Button';
 
 export function Sidebar({ collapsed = false }) {
   const { connected, user, login, connectGitHub, logout } = useGithubAuth();
   const { theme, toggleTheme } = useTheme();
+  const [searchParams] = useSearchParams();
+  const activeRepo = searchParams.get('repo') || getSelectedRepo();
 
   const navItems = [
     { to: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -96,7 +99,7 @@ export function Sidebar({ collapsed = false }) {
             return (
               <NavLink
                 key={item.to}
-                to={item.to}
+                to={withRepo(item.to, activeRepo)}
                 style={({ isActive }) => ({
                   display: 'flex',
                   alignItems: 'center',

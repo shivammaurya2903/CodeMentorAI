@@ -6,6 +6,10 @@ export function getApiBaseUrl() {
     return import.meta.env.VITE_API_BASE_URL.replace(/\/$/, '');
   }
 
+  if (import.meta.env.DEV) {
+    return '';
+  }
+
   if (typeof window !== 'undefined') {
     const { protocol, hostname, port } = window.location;
     // When served directly by the backend on port 5000, use relative paths

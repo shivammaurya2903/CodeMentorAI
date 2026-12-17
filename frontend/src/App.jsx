@@ -1,7 +1,5 @@
 import React, { Component } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { ThemeProvider } from './context/ThemeContext';
-import { GithubAuthProvider } from './context/GithubAuthContext';
 import { AppShell } from './components/layout/AppShell';
 
 import { HomePage } from './pages/HomePage';
@@ -27,7 +25,7 @@ class ErrorBoundary extends Component {
 
   componentDidCatch(error, errorInfo) {
     // Error boundary logging - in production, integrate with error tracking service (e.g., Sentry)
-    if (process.env.NODE_ENV !== 'production') {
+    if (import.meta.env.DEV) {
       console.error('Uncaught React UI error:', error, errorInfo);
     }
   }
@@ -36,9 +34,9 @@ class ErrorBoundary extends Component {
     if (this.state.hasError) {
       return (
         <div style={{ padding: '3rem', textAlign: 'center', backgroundColor: '#090d16', color: '#f3f4f6', minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-          <h2 style={{ fontSize: '1.75rem', fontWeight: 800, marginBottom: '1rem', color: '#ef4444' }}>
+          <h1 style={{ fontSize: '1.75rem', fontWeight: 800, marginBottom: '1rem', color: '#ef4444' }}>
             Something went wrong
-          </h2>
+          </h1>
           <p style={{ color: '#9ca3af', maxWidth: '50ch', marginBottom: '1.5rem' }}>
             An unhandled UI error occurred. Please refresh the browser or click below to return home.
           </p>

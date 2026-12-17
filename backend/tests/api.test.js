@@ -103,6 +103,26 @@ describe('CodeMentorAI Advanced Platform Test Suite', () => {
   });
 
   describe('Security & Performance Engine Endpoints', () => {
+    it('POST /api/analysis/security/batch should statically scan multiple files', async () => {
+      const res = await request(app).post('/api/analysis/security/batch').send({
+        files: [
+          { path: 'src/dom.js', content: 'element.innerHTML = userInput;' },
+          { path: 'src/exec.js', content: 'eval(userInput);' },
+          { path: 'src/empty.js', content: 'const x = 1;' },
+        ],
+      });
+      expect(res.statusCode).toEqual(200);
+      expect(res.body).toHaveProperty('scanned', 3);
+      expect(res.body.findings.some(f => f.title.includes('XSS'))).toBe(true);
+      expect(res.body.findings.some(f => f.title.includes('Code Execution'))).toBe(true);
+    });
+
+    it('POST /api/analysis/security/batch should reject an empty payload', async () => {
+      const res = await request(app).post('/api/analysis/security/batch').send({ files: [] });
+      expect(res.statusCode).toEqual(400);
+      expect(res.body).toHaveProperty('code', 'VALIDATION_ERROR');
+    });
+
     it('POST /api/analysis/security should detect static innerHTML risk', async () => {
       const res = await request(app).post('/api/analysis/security').send({
         code: 'element.innerHTML = userInput;',

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Github, ArrowRight, CheckCircle, LogOut, Loader2 } from 'lucide-react';
+import { Github, ArrowRight, CheckCircle, LogOut } from 'lucide-react';
 import { Card, Badge } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { useGithubAuth } from '../../context/GithubAuthContext';

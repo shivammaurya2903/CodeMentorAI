@@ -14,7 +14,10 @@ import {
 } from 'lucide-react';
 import { useGithubAuth } from '../context/GithubAuthContext';
 import { githubService } from '../services/githubService';
+import { aiService } from '../services/aiService';
 import { api } from '../services/api';
+import { getLanguageFromPath } from '../utils/language';
+import { setSelectedRepo as saveSelectedRepo } from '../utils/repoSelection';
 import { GithubConnect } from '../components/github/GithubConnect';
 import { RepositoryList } from '../components/github/RepositoryList';
 import { FileTree } from '../components/github/FileTree';
@@ -28,18 +31,14 @@ import { ContextSelector } from '../components/chat/ContextSelector';
 import { AnswerModeSelector } from '../components/chat/AnswerModeSelector';
 import { DiffViewer } from '../components/fixes/DiffViewer';
 import { Skeleton, ErrorState } from '../components/ui/EmptyState';
-import { Badge } from '../components/ui/Card';
+import { InlineNotice } from '../components/ui/InlineNotice';
 
 export function WorkspacePage() {
-  const { connected: ctxConnected, user, loading: authLoading, refreshStatus, logout } = useGithubAuth();
-  const isCookieConnected = typeof document !== 'undefined' && document.cookie.includes('gh_connected=true');
-  const isStorageConnected = typeof localStorage !== 'undefined' && localStorage.getItem('gh_connected') === 'true';
-  const connected = Boolean(ctxConnected || isCookieConnected || isStorageConnected);
+  const { connected, user, loading: authLoading, refreshStatus, logout } = useGithubAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const repoParam = searchParams.get('repo');
 
   const [repos, setRepos] = useState([]);
-  const setRepositories = setRepos;
   const [loadingRepos, setLoadingRepos] = useState(false);
 
   const [selectedRepo, setSelectedRepo] = useState(repoParam || null);
@@ -70,13 +69,7 @@ export function WorkspacePage() {
   const [analysisResult, setAnalysisResult] = useState(null);
   const [activePatch, setActivePatch] = useState(null);
   const [error, setError] = useState(null);
-
-  // Re-verify auth status on mount if currently disconnected
-  useEffect(() => {
-    if (!connected) {
-      refreshStatus();
-    }
-  }, [connected, refreshStatus]);
+  const [notice, setNotice] = useState(null);
 
   // Trigger repository fetch when connected changes
   useEffect(() => {
@@ -85,7 +78,7 @@ export function WorkspacePage() {
       api.get('/api/github/repos')
         .then(data => {
           const repoList = Array.isArray(data) ? data : (data?.repos || []);
-          setRepositories(repoList);
+          setRepos(repoList);
         })
         .catch(async (err) => {
           console.error('Failed to load repositories:', err);
@@ -103,10 +96,10 @@ export function WorkspacePage() {
           setLoadingRepos(false);
         });
     } else {
-      setRepositories([]);
+      setRepos([]);
       setLoadingRepos(false);
     }
-  }, [connected]);
+  }, [connected, refreshStatus, logout]);
 
   // Load repo file tree & index status
   const fetchRepoFiles = useCallback(async (repoName) => {
@@ -143,7 +136,16 @@ export function WorkspacePage() {
   useEffect(() => {
     if (repoParam) {
       setSelectedRepo(repoParam);
+      saveSelectedRepo(repoParam);
       fetchRepoFiles(repoParam);
+    } else {
+      setSelectedRepo(null);
+      setFiles([]);
+      setSelectedFile(null);
+      setFileContent('');
+      setAnalysisResult(null);
+      setSearchResults([]);
+      setSearchQuery('');
     }
   }, [repoParam, fetchRepoFiles]);
 
@@ -176,12 +178,12 @@ export function WorkspacePage() {
   };
 
   const handleSelectRepo = (repoFullName) => {
-    setSelectedRepo(repoFullName);
+    saveSelectedRepo(repoFullName);
     setSearchParams({ repo: repoFullName });
-    fetchRepoFiles(repoFullName);
   };
 
   const handleBackToRepos = () => {
+    saveSelectedRepo(null);
     setSelectedRepo(null);
     setSearchParams({});
     setFiles([]);
@@ -214,7 +216,12 @@ export function WorkspacePage() {
     setAnalyzing(true);
     setError(null);
     try {
-      const res = await githubService.analyzeRepoFile(selectedRepo, selectedFile, type);
+      const res = await githubService.analyzeRepoFile(
+        selectedRepo,
+        selectedFile,
+        type,
+        getLanguageFromPath(selectedFile)
+      );
       setAnalysisResult(res);
     } catch (err) {
       setError(`AI analysis failed: ${err.message}`);
@@ -234,7 +241,11 @@ export function WorkspacePage() {
       );
       setActivePatch(patch);
     } catch (err) {
-      alert(`Patch generation failed: ${err.message}`);
+      setNotice({
+        variant: 'danger',
+        title: 'Patch generation failed',
+        message: err.message || 'Unable to generate a fix preview.',
+      });
     }
   };
 
@@ -257,14 +268,15 @@ export function WorkspacePage() {
           content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
         }));
 
-      const data = await api.post('/api/chat', {
+      const data = await aiService.chatWithAI({
         message: currentMsg,
-        code: fileContent,
-        language: 'javascript',
+        code: contextScope === 'current_file' ? fileContent : '',
+        language: getLanguageFromPath(selectedFile),
         history,
         mode: answerMode,
         scope: contextScope,
         repo: selectedRepo,
+        currentFilePath: selectedFile || '',
       });
 
       const replyText = typeof data?.reply === 'string'
@@ -284,7 +296,7 @@ export function WorkspacePage() {
     } catch (err) {
       setChatMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: `⚠️ Error: ${err.message}` },
+        { role: 'assistant', content: `AI Error: ${err.message}` },
       ]);
     } finally {
       setSendingChat(false);
@@ -304,9 +316,9 @@ export function WorkspacePage() {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
         <div>
-          <h2 style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--fw-extrabold)', color: 'var(--text)' }}>
+          <h1 style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--fw-extrabold)', color: 'var(--text)' }}>
             GitHub Repository Workbench
-          </h2>
+          </h1>
           <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-md)', lineHeight: 'var(--lh-relaxed)' }}>
             Connect GitHub to list repositories, build repository context indices, and execute AI code fixes.
           </p>
@@ -326,10 +338,10 @@ export function WorkspacePage() {
               All Repos
             </Button>
           )}
-          <h2 style={{ fontSize: 'var(--text-2xl)', fontWeight: 'var(--fw-extrabold)', display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--text)' }}>
+          <h1 style={{ fontSize: 'var(--text-2xl)', fontWeight: 'var(--fw-extrabold)', display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--text)' }}>
             <FolderGit2 size={24} style={{ color: 'var(--primary)' }} />
             {selectedRepo ? selectedRepo : 'GitHub Repository Workbench'}
-          </h2>
+          </h1>
         </div>
 
         {/* Connection status indicator */}
@@ -374,17 +386,28 @@ export function WorkspacePage() {
 
       {error && <ErrorState title="Workbench Error" message={error} />}
 
+      {notice && (
+        <InlineNotice
+          variant={notice.variant}
+          title={notice.title}
+          onDismiss={() => setNotice(null)}
+        >
+          {notice.message}
+        </InlineNotice>
+      )}
+
       {/* Main Workspace Layout */}
       {!selectedRepo ? (
         <RepositoryList repos={repos} loading={loadingRepos} onSelectRepo={handleSelectRepo} />
       ) : (
         <>
-          {/* Mobile Tab Controls */}
-          <div className="mobile-only" style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem' }}>
+          {/* Pane Tab Controls */}
+          <div className="workspace-tabs" role="group" aria-label="Workspace pane selector" style={{ gap: '0.5rem', marginBottom: '0.5rem' }}>
             <Button
               variant={mobileTab === 'tree' ? 'primary' : 'secondary'}
               size="sm"
               icon={Layers}
+              aria-pressed={mobileTab === 'tree'}
               onClick={() => setMobileTab('tree')}
               fullWidth
             >
@@ -394,6 +417,7 @@ export function WorkspacePage() {
               variant={mobileTab === 'code' ? 'primary' : 'secondary'}
               size="sm"
               icon={Code}
+              aria-pressed={mobileTab === 'code'}
               onClick={() => setMobileTab('code')}
               fullWidth
             >
@@ -403,6 +427,7 @@ export function WorkspacePage() {
               variant={mobileTab === 'ai' ? 'primary' : 'secondary'}
               size="sm"
               icon={Bot}
+              aria-pressed={mobileTab === 'ai'}
               onClick={() => setMobileTab('ai')}
               fullWidth
             >
@@ -479,14 +504,14 @@ export function WorkspacePage() {
                         fontWeight: 500,
                       }}
                     >
-                      📄 {r.filePath} {r.line ? `:${r.line}` : ''}
+                      {r.filePath} {r.line ? `:${r.line}` : ''}
                     </div>
                   ))}
                 </div>
               )}
 
               <h4 style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--fw-bold)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                📁 REPOSITORY FILES ({files.length})
+                REPOSITORY FILES ({files.length})
               </h4>
 
               {loadingFiles ? (
@@ -542,7 +567,9 @@ export function WorkspacePage() {
                   {/* Review Results */}
                   {analysisResult && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', marginTop: '0.75rem' }}>
-                      <ScoreCard score={analysisResult.score} summary={analysisResult.summary} />
+                      {typeof analysisResult.score === 'number' && (
+                        <ScoreCard score={analysisResult.score} summary={analysisResult.summary} />
+                      )}
                       <IssueList issues={analysisResult.issues} onFixIssue={handleGenerateFixForIssue} />
                       {analysisResult.refactored_code && (
                         <RefactoredCode code={analysisResult.refactored_code} />
@@ -715,7 +742,11 @@ export function WorkspacePage() {
           changeRequest={activePatch}
           onApply={(newCode) => {
             setFileContent(newCode);
-            alert('Patch applied to workspace viewer!');
+            setNotice({
+              variant: 'success',
+              title: 'Patch applied to local code viewer',
+              message: 'No changes were pushed to GitHub.',
+            });
             setActivePatch(null);
           }}
           onReject={() => setActivePatch(null)}

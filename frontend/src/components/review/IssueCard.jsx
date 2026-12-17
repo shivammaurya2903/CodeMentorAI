@@ -52,7 +52,16 @@ export function IssueCard({ issue, onFixIssue }) {
     >
       {/* Header Bar */}
       <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            setExpanded(!expanded);
+          }
+        }}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -90,12 +99,13 @@ export function IssueCard({ issue, onFixIssue }) {
           </div>
         </div>
 
-        <button
-          style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem' }}
+        <span
+          aria-hidden="true"
+          style={{ background: 'none', border: 'none', color: 'var(--text-muted)', padding: '0.25rem', display: 'inline-flex' }}
           title={expanded ? 'Collapse Issue' : 'Expand Issue'}
         >
           {expanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
-        </button>
+        </span>
       </div>
 
       {/* Expanded Details Body */}
