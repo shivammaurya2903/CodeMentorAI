@@ -1,0 +1,65 @@
+{
+  "name": "codementorai-vscode",
+  "displayName": "CodeMentorAI",
+  "description": "Review and explain the selected code using the CodeMentorAI V2 API with explicit verification states.",
+  "version": "0.1.0",
+  "publisher": "codementorai",
+  "license": "ISC",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "activationEvents": [
+    "onCommand:codementorai.login",
+    "onCommand:codementorai.reviewSelection",
+    "onCommand:codementorai.explainSelection",
+    "onCommand:codementorai.askMentor"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codementorai.login",
+        "title": "CodeMentorAI: Set Session Cookie"
+      },
+      {
+        "command": "codementorai.reviewSelection",
+        "title": "CodeMentorAI: Review Selection"
+      },
+      {
+        "command": "codementorai.explainSelection",
+        "title": "CodeMentorAI: Explain Selection"
+      },
+      {
+        "command": "codementorai.askMentor",
+        "title": "CodeMentorAI: Ask Mentor"
+      }
+    ],
+    "configuration": {
+      "title": "CodeMentorAI",
+      "properties": {
+        "codementorai.apiBaseUrl": {
+          "type": "string",
+          "default": "http://localhost:5000",
+          "description": "Base URL of the CodeMentorAI V2 API server."
+        },
+        "codementorai.defaultRepositoryId": {
+          "type": "string",
+          "default": "",
+          "description": "Optional V2 repository id used for repository-scoped mentor questions."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "files": [
+    "extension.js",
+    "src/**",
+    "README.md"
+  ]
+}

@@ -1,0 +1,815 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum InstallationStatus {
+  ACTIVE
+  SUSPENDED
+  DISCONNECTED
+  UNINSTALLED
+}
+
+enum GrantRole {
+  MANAGER
+  GRANTEE
+}
+
+enum SnapshotStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  COMPLETED_TRUNCATED
+  FAILED
+}
+
+enum IndexStatus {
+  INDEXED
+  SKIPPED
+  BINARY
+  SENSITIVE
+  ERROR
+}
+
+enum ScanType {
+  SECURITY
+  PERFORMANCE
+  QUALITY
+  TESTS
+  ARCHITECTURE
+  DEPENDENCIES
+  REVIEW
+  PR_REVIEW
+  INDEX
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+  NOT_RUN
+  UNSUPPORTED
+}
+
+enum FindingStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+  FALSE_POSITIVE
+  DEFERRED
+}
+
+enum VerificationStatus {
+  PASSED
+  FAILED
+  NOT_RUN
+  UNSUPPORTED
+  NOT_VALIDATED
+}
+
+enum PatchStatus {
+  PROPOSED
+  ACCEPTED
+  REJECTED
+  APPLIED
+  EXPORTED
+}
+
+enum CheckType {
+  SYNTAX
+  LINT
+  UNIT_TEST
+  TARGETED_TEST
+  PATH_VALIDATION
+  SNAPSHOT_BINDING
+}
+
+enum PatternStatus {
+  ACTIVE
+  IMPROVING
+  RESOLVED
+}
+
+enum LearningTaskStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  SKIPPED
+}
+
+enum MentorSessionStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum AiDecision {
+  ALLOW
+  DENY
+}
+
+enum ConsentStatus {
+  GRANTED
+  REVOKED
+}
+
+enum DeletionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSED
+  IGNORED
+  FAILED
+}
+
+enum ReviewStatus {
+  DRAFT
+  READY
+  SUBMITTED
+  FAILED
+}
+
+enum CommentSeverity {
+  BLOCKING
+  SUGGESTION
+  INFO
+}
+
+model User {
+  id               String   @id @default(cuid())
+  githubUserId     BigInt   @unique
+  login            String
+  name             String?
+  email            String?
+  avatarUrl        String?
+  htmlUrl          String?
+  learningOptIn    Boolean   @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  lastLoginAt      DateTime?
+
+  authAccounts     AuthAccount[]
+  sessions         Session[]
+  installations    GithubInstallation[] @relation("InstalledBy")
+  grants           RepositoryGrant[]
+  snapshots        RepositorySnapshot[] @relation("SnapshotCreatedBy")
+  patches          PatchProposal[]
+  chatSessions     ChatSession[]
+  mentorSessions   MentorSession[]
+  patterns         DeveloperPattern[]
+  learningTasks    LearningTask[]
+  aiUsage          AIUsage[]
+  consents         AiConsent[]
+  deletions        DataDeletionRecord[]
+  pullReviews      PullRequestReview[]
+
+  @@index([login])
+}
+
+model AuthAccount {
+  id                String   @id @default(cuid())
+  userId            String
+  provider          String
+  providerAccountId String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id             String    @id @default(cuid())
+  sessionKeyHash String    @unique
+  userId         String
+  createdAt      DateTime  @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  lastSeenAt     DateTime  @default(now())
+  authTime       DateTime  @default(now())
+  ipHash         String?
+  userAgentHash  String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model GithubInstallation {
+  id                 String             @id @default(cuid())
+  installationId     BigInt             @unique
+  accountLogin       String
+  accountType        String
+  accountId          BigInt?
+  installedByUserId  String?
+  status             InstallationStatus @default(ACTIVE)
+  permissions        Json?
+  repositorySelection String?
+  suspendedAt        DateTime?
+  disconnectedAt     DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  installedBy User? @relation("InstalledBy", fields: [installedByUserId], references: [id], onDelete: SetNull)
+  repositories Repository[]
+  deletions DataDeletionRecord[]
+
+  @@index([installedByUserId])
+  @@index([status])
+}
+
+model Repository {
+  id             String   @id @default(cuid())
+  installationId String
+  githubRepoId   BigInt
+  owner          String
+  name           String
+  fullName       String
+  description    String?  @db.Text
+  private        Boolean  @default(true)
+  defaultBranch  String   @default("main")
+  language       String?
+  htmlUrl        String?
+  dataVersion    Int      @default(1)
+  archived       Boolean  @default(false)
+  disabled       Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  installation GithubInstallation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+  grants       RepositoryGrant[]
+  snapshots    RepositorySnapshot[]
+  scanRuns     ScanRun[]
+  findings     Finding[]
+  patches        PatchProposal[]
+  chatSessions   ChatSession[]
+  mentorSessions MentorSession[]
+  aiUsage        AIUsage[]
+  deletions      DataDeletionRecord[]
+  pullReviews    PullRequestReview[]
+
+  @@unique([installationId, githubRepoId])
+  @@unique([installationId, fullName])
+  @@index([owner, name])
+  @@index([dataVersion])
+}
+
+model RepositoryGrant {
+  id           String    @id @default(cuid())
+  repositoryId String
+  userId       String
+  role         GrantRole @default(GRANTEE)
+  grantedBy    String?
+  grantedAt    DateTime  @default(now())
+  revokedAt    DateTime?
+  updatedAt    DateTime  @updatedAt
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, userId])
+  @@index([userId, revokedAt])
+  @@index([repositoryId, role])
+}
+
+model RepositorySnapshot {
+  id             String         @id @default(cuid())
+  repositoryId   String
+  commitSha      String
+  ref            String
+  treeSha        String?
+  status         SnapshotStatus @default(QUEUED)
+  filesTotal     Int            @default(0)
+  filesProcessed Int            @default(0)
+  filesSkipped   Int            @default(0)
+  filesFailed    Int            @default(0)
+  filesUnsupported Int          @default(0)
+  durationMs     Int?
+  truncated      Boolean        @default(false)
+  reason         String?        @db.Text
+  coverage       Json?
+  createdByUserId String?
+  indexedAt      DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  createdBy  User?      @relation("SnapshotCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  files      IndexedFile[]
+  symbols    CodeSymbol[]
+  edges      DependencyEdge[]
+  scanRuns   ScanRun[]
+  analyzerRuns AnalyzerRun[]
+  findings   Finding[]
+  patches    PatchProposal[]
+  chatSessions ChatSession[]
+
+  @@unique([repositoryId, commitSha, ref])
+  @@index([repositoryId, status])
+}
+
+model IndexedFile {
+  id          String      @id @default(cuid())
+  snapshotId  String
+  path        String      @db.VarChar(512)
+  language    String?
+  contentHash String
+  blobSha     String?
+  size        Int         @default(0)
+  lineCount   Int         @default(0)
+  isBinary    Boolean     @default(false)
+  isTest      Boolean     @default(false)
+  indexStatus IndexStatus @default(INDEXED)
+  skipReason  String?     @db.Text
+  excerpt     String?     @db.Text
+  createdAt   DateTime    @default(now())
+
+  snapshot RepositorySnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  symbols  CodeSymbol[]
+
+  @@unique([snapshotId, path])
+  @@index([snapshotId, language])
+  @@index([contentHash])
+}
+
+model CodeSymbol {
+  id         String  @id @default(cuid())
+  snapshotId String
+  fileId     String?
+  name       String
+  kind       String
+  startLine  Int     @default(1)
+  endLine    Int     @default(1)
+  signature  String? @db.Text
+  exported   Boolean @default(false)
+  metadata   Json?
+
+  snapshot RepositorySnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  file     IndexedFile?       @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([snapshotId, name])
+  @@index([fileId, startLine])
+}
+
+model DependencyEdge {
+  id         String  @id @default(cuid())
+  snapshotId String
+  fromPath   String  @db.VarChar(512)
+  toPath     String? @db.VarChar(512)
+  toModule   String? @db.VarChar(512)
+  kind       String
+  symbol     String?
+  metadata   Json?
+
+  snapshot RepositorySnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+
+  @@index([snapshotId, fromPath])
+  @@index([snapshotId, toPath])
+}
+
+model ScanRun {
+  id           String    @id @default(cuid())
+  repositoryId String
+  snapshotId   String?
+  type         ScanType
+  tool         String
+  status       RunStatus @default(QUEUED)
+  coverage     Json?
+  summary      Json?
+  error        String?   @db.Text
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  repository Repository          @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  snapshot   RepositorySnapshot? @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  analyzerRuns AnalyzerRun[]
+  findings   Finding[]
+
+  @@index([repositoryId, type, createdAt])
+  @@index([snapshotId])
+}
+
+model AnalyzerRun {
+  id           String    @id @default(cuid())
+  scanRunId    String?
+  snapshotId   String?
+  analyzer     String
+  status       RunStatus @default(QUEUED)
+  summary      Json?
+  coverage     Json?
+  error        String?   @db.Text
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  scanRun  ScanRun?            @relation(fields: [scanRunId], references: [id], onDelete: Cascade)
+  snapshot RepositorySnapshot? @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  findings Finding[]
+
+  @@index([scanRunId, analyzer])
+  @@index([snapshotId])
+}
+
+model Finding {
+  id                 String             @id @default(cuid())
+  findingKey         String
+  repositoryId       String
+  snapshotId         String?
+  scanRunId          String?
+  analyzerRunId      String?
+  severity           String
+  category           String
+  cwe                String?
+  owasp              String?
+  title              String
+  filePath           String?            @db.VarChar(512)
+  startLine          Int?
+  endLine            Int?
+  evidence           String?            @db.Text
+  rootCause          String?            @db.Text
+  impact             String?            @db.Text
+  recommendation     String?            @db.Text
+  confidence         String             @default("medium")
+  verificationStatus VerificationStatus @default(NOT_VALIDATED)
+  status             FindingStatus      @default(OPEN)
+  provenance         Json?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  repository  Repository          @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  snapshot    RepositorySnapshot? @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  scanRun     ScanRun?            @relation(fields: [scanRunId], references: [id], onDelete: SetNull)
+  analyzerRun AnalyzerRun?        @relation(fields: [analyzerRunId], references: [id], onDelete: SetNull)
+  evidenceRows FindingEvidence[]
+  events       FindingEvent[]
+  patches      PatchProposal[]
+
+  @@unique([repositoryId, findingKey])
+  @@index([repositoryId, severity, status])
+  @@index([snapshotId, category])
+  @@index([filePath])
+  @@index([repositoryId, cwe])
+  @@index([repositoryId, owasp])
+}
+
+model FindingEvent {
+  id         String   @id @default(cuid())
+  findingId  String
+  fromStatus String?
+  toStatus   String
+  note       String?  @db.Text
+  actorUserId String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  finding Finding @relation(fields: [findingId], references: [id], onDelete: Cascade)
+
+  @@index([findingId, createdAt])
+  @@index([actorUserId, createdAt])
+}
+
+model FindingEvidence {
+  id        String  @id @default(cuid())
+  findingId String
+  kind      String
+  filePath  String? @db.VarChar(512)
+  startLine Int?
+  endLine   Int?
+  excerpt   String? @db.Text
+  metadata  Json?
+
+  finding Finding @relation(fields: [findingId], references: [id], onDelete: Cascade)
+
+  @@index([findingId])
+}
+
+model PatchProposal {
+  id           String      @id @default(cuid())
+  repositoryId String
+  snapshotId   String
+  userId       String
+  findingId    String?
+  filePath     String      @db.VarChar(512)
+  diff         String      @db.LongText
+  originalHash String
+  proposedHash String?
+  proposedCode String      @db.LongText
+  reason       String?     @db.Text
+  risk         String      @default("medium")
+  confidence   String      @default("medium")
+  status       PatchStatus @default(PROPOSED)
+  approvedAt   DateTime?
+  approvedByUserId String?
+  rejectedAt   DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  appliedAt    DateTime?
+
+  repository Repository          @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  snapshot   RepositorySnapshot  @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  user       User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  finding    Finding?            @relation(fields: [findingId], references: [id], onDelete: SetNull)
+  checks     PatchCheck[]
+  executions PatchExecution[]
+
+  @@index([repositoryId, status])
+  @@index([snapshotId, filePath])
+}
+
+model PatchExecution {
+  id          String             @id @default(cuid())
+  patchId     String
+  runner      String
+  status      VerificationStatus @default(NOT_RUN)
+  exitCode    Int?
+  timedOut    Boolean            @default(false)
+  durationMs  Int?
+  output      String?            @db.Text
+  metadata    Json?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime           @default(now())
+
+  patch PatchProposal @relation(fields: [patchId], references: [id], onDelete: Cascade)
+
+  @@index([patchId, createdAt])
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorUserId  String?
+  action       String
+  resourceType String
+  resourceId   String?
+  requestId    String?
+  ipHash       String?
+  metadata     Json?
+  createdAt    DateTime @default(now())
+
+  @@index([resourceType, resourceId])
+  @@index([actorUserId, createdAt])
+  @@index([action, createdAt])
+}
+
+model UsageBudget {
+  id          String   @id @default(cuid())
+  scopeType   String
+  scopeId     String
+  period      String   @default("MONTHLY")
+  maxRequests Int?
+  maxTokens   Int?
+  enabled     Boolean  @default(true)
+  createdBy   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([scopeType, scopeId, period])
+  @@index([scopeType, scopeId])
+}
+
+model PatchCheck {
+  id         String             @id @default(cuid())
+  patchId    String
+  checkType  CheckType
+  status     VerificationStatus
+  output     String?            @db.Text
+  durationMs Int?
+  createdAt  DateTime           @default(now())
+
+  patch PatchProposal @relation(fields: [patchId], references: [id], onDelete: Cascade)
+
+  @@index([patchId, checkType])
+}
+
+model ChatSession {
+  id           String    @id @default(cuid())
+  userId       String
+  repositoryId String?
+  snapshotId   String?
+  title        String?
+  mode         String    @default("practical")
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  user       User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repository Repository?         @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  snapshot   RepositorySnapshot? @relation(fields: [snapshotId], references: [id], onDelete: SetNull)
+  messages   ChatMessage[]
+
+  @@index([userId, updatedAt])
+  @@index([repositoryId])
+}
+
+model ChatMessage {
+  id            String   @id @default(cuid())
+  chatSessionId String
+  role          String
+  content       String   @db.LongText
+  citations     Json?
+  tokenCount    Int?
+  createdAt     DateTime @default(now())
+
+  chatSession ChatSession @relation(fields: [chatSessionId], references: [id], onDelete: Cascade)
+
+  @@index([chatSessionId, createdAt])
+}
+
+model DeveloperPattern {
+  id          String        @id @default(cuid())
+  userId      String
+  category    String
+  concept     String
+  occurrences Int           @default(1)
+  confidence  String        @default("medium")
+  status      PatternStatus @default(ACTIVE)
+  firstSeenAt DateTime      @default(now())
+  lastSeenAt  DateTime      @default(now())
+  metadata    Json?
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  learningTasks LearningTask[]
+
+  @@unique([userId, category, concept])
+  @@index([userId, status])
+}
+
+model LearningTask {
+  id          String             @id @default(cuid())
+  userId      String
+  patternId   String?
+  taskKey     String?
+  title       String
+  description String?            @db.Text
+  type        String
+  difficulty  String             @default("medium")
+  status      LearningTaskStatus @default(PENDING)
+  dueAt       DateTime?
+  completedAt DateTime?
+  metadata    Json?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pattern DeveloperPattern? @relation(fields: [patternId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, taskKey])
+  @@index([userId, status])
+  @@index([patternId])
+}
+
+model MentorSession {
+  id           String             @id @default(cuid())
+  userId       String
+  repositoryId String?
+  topic        String
+  level        String             @default("beginner")
+  title        String?
+  status       MentorSessionStatus @default(ACTIVE)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  archivedAt   DateTime?
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repository Repository?     @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
+  messages   MentorMessage[]
+
+  @@index([userId, status, updatedAt])
+  @@index([repositoryId])
+}
+
+model MentorMessage {
+  id        String   @id @default(cuid())
+  sessionId String
+  role      String
+  content   String   @db.LongText
+  citations Json?
+  createdAt DateTime @default(now())
+
+  session MentorSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+}
+
+model AIUsage {
+  id            String   @id @default(cuid())
+  userId        String?
+  repositoryId  String?
+  provider      String
+  model         String
+  taskType      String
+  inputTokens   Int      @default(0)
+  outputTokens  Int      @default(0)
+  estimatedCost Decimal  @default(0) @db.Decimal(12, 6)
+  latencyMs     Int      @default(0)
+  status        String   @default("ok")
+  createdAt     DateTime @default(now())
+
+  user       User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  repository Repository? @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([repositoryId, createdAt])
+  @@index([provider, model, taskType])
+}
+
+model WebhookDelivery {
+  id          String        @id @default(cuid())
+  deliveryId  String        @unique
+  event       String
+  action      String?
+  payloadHash String
+  status      WebhookStatus @default(RECEIVED)
+  receivedAt  DateTime      @default(now())
+  processedAt DateTime?
+  error       String?       @db.Text
+
+  @@index([event, receivedAt])
+  @@index([status])
+}
+
+model AiPolicy {
+  id         String     @id @default(cuid())
+  scopeType  String
+  scopeId    String
+  decision   AiDecision @default(DENY)
+  version    Int        @default(1)
+  updatedBy  String?
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@unique([scopeType, scopeId])
+  @@index([decision])
+}
+
+model AiConsent {
+  id            String        @id @default(cuid())
+  userId        String
+  scopeType     String
+  scopeId       String
+  policyVersion Int
+  status        ConsentStatus @default(GRANTED)
+  grantedAt     DateTime      @default(now())
+  revokedAt     DateTime?
+  updatedAt     DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, scopeType, scopeId])
+  @@index([userId, status])
+}
+
+model DataDeletionRecord {
+  id             String         @id @default(cuid())
+  operation      String
+  actorUserId    String
+  repositoryId   String?
+  installationId String?
+  idempotencyKey String?        @unique
+  status         DeletionStatus @default(PENDING)
+  counts         Json?
+  requestId      String?
+  createdAt      DateTime       @default(now())
+  completedAt    DateTime?
+
+  actor        User                @relation(fields: [actorUserId], references: [id], onDelete: Cascade)
+  repository   Repository?         @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
+  installation GithubInstallation? @relation(fields: [installationId], references: [id], onDelete: SetNull)
+
+  @@index([repositoryId, createdAt])
+  @@index([installationId, createdAt])
+}
+
+model PullRequestReview {
+  id           String       @id @default(cuid())
+  repositoryId String
+  userId       String
+  prNumber     Int
+  baseSha      String
+  headSha      String
+  status       ReviewStatus @default(DRAFT)
+  summary      String?      @db.Text
+  comments     Json?
+  reviewedAt   DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, prNumber, headSha])
+  @@index([repositoryId, createdAt])
+}

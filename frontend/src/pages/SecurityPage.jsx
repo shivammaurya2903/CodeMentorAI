@@ -1,448 +1,373 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Shield, ShieldAlert, CheckCircle2, RefreshCw, Sparkles } from 'lucide-react';
-import { githubService } from '../services/githubService';
-import { getRepoFromSearch } from '../utils/repoSelection';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Shield, RefreshCw, Wrench, Play, Filter } from 'lucide-react';
+import { V2Page } from '../components/layout/V2Page';
+import { Card, Badge } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
-import { Badge, Card } from '../components/ui/Card';
-import { PageHeader } from '../components/ui/PageHeader';
-import { ErrorState, Skeleton, EmptyState } from '../components/ui/EmptyState';
+import { EmptyState, ErrorState, Skeleton } from '../components/ui/EmptyState';
 import { InlineNotice } from '../components/ui/InlineNotice';
-import { DiffViewer } from '../components/fixes/DiffViewer';
+import { v2 } from '../services/v2';
+import { pollJob } from '../utils/jobs';
 
-const STATIC_SCAN_EXTENSIONS = new Set([
-  '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx',
-  '.json', '.yml', '.yaml', '.toml', '.ini', '.conf', '.properties',
-  '.py', '.go', '.rb', '.php', '.java', '.cs', '.sh', '.bash',
-  '.sql', '.xml', '.pem', '.key', '.crt', '.p12', '.pfx',
-]);
-
-const STATIC_SCAN_FILENAMES = new Set([
-  'dockerfile', 'makefile', 'jenkinsfile', 'procfile', 'gemfile', 'rakefile',
-]);
-
-const MAX_STATIC_SCAN_FILES = 50;
-const MAX_AI_FILES = 5;
-const CONTENT_FETCH_CONCURRENCY = 5;
-
-const PRIORITY_PATTERNS = [
-  [/auth|login|session|oauth|jwt|security|secret|token|password|permission|acl/i, 5],
-  [/config|settings|\.yml$|\.yaml$|dockerfile/i, 4],
-  [/server|app\.|index\.|api|route|controller|middleware|handler|endpoint/i, 3],
-  [/db|database|sql|query|model|orm|migration|redis|mongo/i, 3],
-  [/package\.json$|requirements|pom\.xml$|go\.mod$|gemfile/i, 2],
-  [/test|spec|__tests__|mock|fixture/i, -2],
+const LIFECYCLE_ACTIONS = [
+  { value: 'confirmed', label: 'Confirm', variant: 'secondary' },
+  { value: 'false_positive', label: 'False positive', variant: 'secondary' },
+  { value: 'accepted_risk', label: 'Accept risk', variant: 'secondary' },
+  { value: 'fixed', label: 'Mark fixed', variant: 'success' },
+  { value: 'reopened', label: 'Reopen', variant: 'secondary' },
 ];
 
-function getPathExtension(filePath = '') {
-  const base = filePath.split('/').pop() || '';
-  const dot = base.lastIndexOf('.');
-  return dot > 0 ? base.slice(dot).toLowerCase() : '';
+function errorText(error) {
+  const code = error?.code || error?.data?.code;
+  return `${error?.message || 'Request failed'}${code ? ` (${code})` : ''}`;
 }
 
-function isSupportedScanFile(filePath = '') {
-  if (!filePath) return false;
-
-  const segments = filePath.split('/');
-  if (segments.some((segment) => segment.startsWith('.') && segment !== '.' && segment !== '..')) {
-    return false;
-  }
-
-  const base = segments[segments.length - 1].toLowerCase();
-  if (STATIC_SCAN_FILENAMES.has(base)) return true;
-  return STATIC_SCAN_EXTENSIONS.has(getPathExtension(filePath));
+function severityVariant(severity) {
+  if (severity === 'critical') return 'danger';
+  if (severity === 'high') return 'warning';
+  if (severity === 'medium') return 'info';
+  return 'neutral';
 }
 
-function priorityScore(filePath = '') {
-  return PRIORITY_PATTERNS.reduce(
-    (score, [pattern, weight]) => score + (pattern.test(filePath) ? weight : 0),
-    0
-  );
-}
-
-function dedupeFindings(findings = []) {
-  const seen = new Set();
-  return findings.filter((finding) => {
-    const key = `${finding?.file || ''}|${finding?.line || 0}|${finding?.title || ''}`.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-async function mapWithConcurrency(items, limit, mapper, onProgress) {
-  const results = new Array(items.length);
-  let nextIndex = 0;
-  let completed = 0;
-  const workerCount = Math.min(limit, items.length);
-
-  const workers = Array.from({ length: workerCount }, async () => {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      try {
-        results[index] = await mapper(items[index], index);
-      } catch (err) {
-        results[index] = { __error: err };
-      }
-      completed += 1;
-      onProgress?.(completed);
-    }
-  });
-
-  await Promise.all(workers);
-  return results;
-}
-
-function describeProgress(progress) {
-  if (!progress) return 'Preparing security scan...';
-  if (progress.phase === 'download') {
-    return `Downloading file contents (${progress.current}/${progress.total})...`;
-  }
-  if (progress.phase === 'static') {
-    return `Running static analysis on ${progress.total} files...`;
-  }
-  if (progress.phase === 'ai') {
-    return `Running AI-assisted review (${progress.current}/${progress.total})...`;
-  }
-  return 'Preparing security scan...';
+function classificationVariant(classification) {
+  if (classification === 'complete') return 'success';
+  if (classification === 'no_findings') return 'info';
+  if (classification === 'partial_scan') return 'warning';
+  if (classification === 'scan_failed') return 'danger';
+  return 'neutral';
 }
 
 export function SecurityPage() {
-  const [searchParams] = useSearchParams();
-  const repoParam = getRepoFromSearch(searchParams);
-  const scanRequestRef = useRef(0);
+  return (
+    <V2Page
+      title="Security Center"
+      description="Deterministic security findings with lifecycle management, evidence detail and honest scan coverage. A scan with zero findings is never presented as proof the repository is secure."
+      badge={<Badge variant="danger" size="sm" icon={Shield}>Finding lifecycle</Badge>}
+    >
+      {(repoState) => <SecurityCenterBody repository={repoState.repository} />}
+    </V2Page>
+  );
+}
 
+function SecurityCenterBody({ repository }) {
+  const [summary, setSummary] = useState(null);
+  const [tools, setTools] = useState(null);
+  const [findingsData, setFindingsData] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [findings, setFindings] = useState([]);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
-  const [scanSummary, setScanSummary] = useState(null);
-  const [scanProgress, setScanProgress] = useState(null);
+  const [filters, setFilters] = useState({ severity: '', status: '', groupBy: '' });
+  const [selectedId, setSelectedId] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [fixing, setFixing] = useState(false);
 
-  // Patch modal state
-  const [activePatch, setActivePatch] = useState(null);
-  const [generatingPatch, setGeneratingPatch] = useState(false);
+  const loadFindings = useCallback(async (nextFilters = filters) => {
+    try {
+      const data = await v2.security.findings({
+        repositoryId: repository.id,
+        limit: 100,
+        severity: nextFilters.severity || undefined,
+        status: nextFilters.status || undefined,
+        groupBy: nextFilters.groupBy || undefined,
+      });
+      setFindingsData(data);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, [repository.id, filters.severity, filters.status, filters.groupBy]);
 
-  const fetchSecurityAudit = async (repoName) => {
-    if (!repoName) return;
-
-    const requestId = scanRequestRef.current + 1;
-    scanRequestRef.current = requestId;
-
+  const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
-    setNotice(null);
-    setFindings([]);
-    setScanSummary(null);
-    setScanProgress(null);
-
     try {
-      const files = await githubService.getRepoFiles(repoName);
-      if (requestId !== scanRequestRef.current) return;
-
-      const supportedFiles = files.filter((file) => isSupportedScanFile(file.path));
-      const prioritized = [...supportedFiles].sort(
-        (a, b) => priorityScore(b.path) - priorityScore(a.path)
-      );
-      const staticTargets = prioritized.slice(0, MAX_STATIC_SCAN_FILES);
-      const aiTargets = prioritized.slice(0, MAX_AI_FILES);
-
-      const contentByPath = new Map();
-      let fetchFailures = 0;
-
-      setScanProgress({ phase: 'download', current: 0, total: staticTargets.length });
-      await mapWithConcurrency(
-        staticTargets,
-        CONTENT_FETCH_CONCURRENCY,
-        async (file) => {
-          try {
-            const content = await githubService.getFileContent(repoName, file.path);
-            contentByPath.set(file.path, content);
-            return { path: file.path, content };
-          } catch {
-            fetchFailures += 1;
-            return null;
-          }
-        },
-        (completed) => {
-          if (requestId === scanRequestRef.current) {
-            setScanProgress({ phase: 'download', current: completed, total: staticTargets.length });
-          }
-        }
-      );
-      if (requestId !== scanRequestRef.current) return;
-
-      const batchFiles = staticTargets
-        .map((file) => {
-          const content = contentByPath.get(file.path);
-          return content == null ? null : { path: file.path, content };
-        })
-        .filter(Boolean);
-
-      let allFindings = [];
-      let scannedFiles = 0;
-      let batchSkipped = 0;
-
-      if (batchFiles.length > 0) {
-        setScanProgress({ phase: 'static', current: 0, total: batchFiles.length });
-        const batch = await githubService.runBatchStaticSecurityScan(repoName, batchFiles);
-        if (requestId !== scanRequestRef.current) return;
-        allFindings = Array.isArray(batch?.findings) ? [...batch.findings] : [];
-        scannedFiles = Number.isFinite(batch?.scanned) ? batch.scanned : batchFiles.length;
-        batchSkipped = Number.isFinite(batch?.skipped) ? batch.skipped : 0;
-      }
-
-      let aiAudited = 0;
-      let aiFailureMessage = '';
-      let aiRateLimited = false;
-
-      for (let i = 0; i < aiTargets.length; i += 1) {
-        if (requestId !== scanRequestRef.current) return;
-        const file = aiTargets[i];
-        const content = contentByPath.get(file.path);
-        if (content == null) continue;
-
-        setScanProgress({ phase: 'ai', current: i, total: aiTargets.length });
-        try {
-          const res = await githubService.runSecurityScan(repoName, content, file.path);
-          if (Array.isArray(res?.combinedFindings)) {
-            allFindings.push(...res.combinedFindings);
-          }
-          aiAudited += 1;
-        } catch (err) {
-          aiFailureMessage = err?.message || 'AI-assisted review failed.';
-          aiRateLimited = err?.status === 429 || /rate limit/i.test(aiFailureMessage);
-          break;
-        }
-      }
-
-      if (requestId !== scanRequestRef.current) return;
-
-      setFindings(dedupeFindings(allFindings));
-      setScanSummary({
-        totalFiles: files.length,
-        supportedFiles: supportedFiles.length,
-        scannedFiles,
-        batchSkipped,
-        fetchFailures,
-        aiAudited,
-        aiTargeted: aiTargets.length,
-        staticCap: MAX_STATIC_SCAN_FILES,
-        truncated: supportedFiles.length > MAX_STATIC_SCAN_FILES,
-      });
-
-      if (aiFailureMessage) {
-        setNotice({
-          variant: 'warning',
-          title: aiRateLimited ? 'AI review rate-limited' : 'AI review incomplete',
-          message: `${aiFailureMessage} Static analysis results are still shown.`,
-        });
-      }
+      const [summaryData, toolData] = await Promise.all([
+        v2.security.summary(repository.id),
+        v2.security.tools().catch(() => null),
+      ]);
+      setSummary(summaryData);
+      setTools(toolData);
+      await loadFindings(filters);
     } catch (err) {
-      if (requestId !== scanRequestRef.current) return;
-      console.error('Failed to run security audit:', err);
-      setError(err.message || 'Security audit failed');
+      setError(errorText(err));
     } finally {
-      if (requestId === scanRequestRef.current) {
-        setLoading(false);
-        setScanProgress(null);
-      }
+      setLoading(false);
     }
-  };
+  }, [repository.id, loadFindings, filters]);
 
   useEffect(() => {
-    if (repoParam) {
-      fetchSecurityAudit(repoParam);
-    }
-  }, [repoParam]);
+    setSelectedId(null);
+    setDetail(null);
+    loadAll();
+  }, [repository.id]);
 
-  const handleGenerateFix = async (finding) => {
-    setGeneratingPatch(true);
+  useEffect(() => {
+    if (!loading) loadFindings(filters);
+  }, [filters.severity, filters.status, filters.groupBy]);
+
+  const runScan = async () => {
+    setScanning(true);
+    setNotice(null);
     try {
-      const content = await githubService.getFileContent(repoParam, finding.file);
-      const patch = await githubService.generatePatch(
-        finding.file,
-        content,
-        finding.title,
-        finding.fix
-      );
-      setActivePatch(patch);
+      const started = await v2.security.runScan(repository.id, ['SECURITY', 'DEPENDENCIES']);
+      setNotice({ variant: 'info', title: 'Scan queued', message: `Job ${started.jobId} queued for snapshot ${String(started.snapshotId || '').slice(0, 8)}. Polling for completion…` });
+      const outcome = await pollJob(() => v2.repositories.scanJob(repository.id, started.jobId));
+      if (outcome.timedOut) {
+        setNotice({ variant: 'warning', title: 'Scan still running', message: `Job ${started.jobId} did not finish within the polling window. Refresh later to see results.` });
+      } else if (outcome.state === 'completed') {
+        setNotice({ variant: 'success', title: 'Scan completed', message: 'Findings and coverage have been refreshed.' });
+        await loadAll();
+      } else {
+        setNotice({ variant: 'danger', title: 'Scan failed', message: outcome.job?.failedReason || 'The background scan job failed.' });
+        await loadAll();
+      }
     } catch (err) {
-      setNotice({
-        variant: 'danger',
-        title: 'Patch generation failed',
-        message: err.message || 'Unable to generate a fix preview.',
-      });
+      setNotice({ variant: 'danger', title: 'Scan could not be started', message: errorText(err) });
     } finally {
-      setGeneratingPatch(false);
+      setScanning(false);
     }
   };
 
-  const coverageVariant = scanSummary && (
-    scanSummary.truncated || scanSummary.fetchFailures > 0 || scanSummary.batchSkipped > 0
-  ) ? 'warning' : 'info';
+  const openFinding = async (id) => {
+    if (selectedId === id) {
+      setSelectedId(null);
+      setDetail(null);
+      return;
+    }
+    setSelectedId(id);
+    setDetail(null);
+    setDetailLoading(true);
+    try {
+      const data = await v2.security.finding(id);
+      setDetail(data);
+    } catch (err) {
+      setNotice({ variant: 'danger', title: 'Finding detail unavailable', message: errorText(err) });
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const updateStatus = async (findingId, status) => {
+    setUpdating(true);
+    setNotice(null);
+    try {
+      await v2.security.updateStatus(findingId, status, '');
+      setNotice({ variant: 'success', title: 'Finding updated', message: `Status changed to ${status}.` });
+      await loadFindings(filters);
+      if (selectedId === findingId) {
+        const data = await v2.security.finding(findingId);
+        setDetail(data);
+      }
+    } catch (err) {
+      setNotice({ variant: 'danger', title: 'Status update failed', message: errorText(err) });
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const generateFix = async (finding) => {
+    if (!finding.filePath) {
+      setNotice({ variant: 'warning', title: 'No file path', message: 'This finding has no verified file path to patch.' });
+      return;
+    }
+    setFixing(true);
+    setNotice(null);
+    try {
+      const result = await v2.fixes.generate({
+        repositoryId: repository.id,
+        filePath: finding.filePath,
+        findingId: finding.id,
+        issueDescription: finding.title,
+        requestedFix: finding.recommendation || finding.title,
+      });
+      setNotice({
+        variant: result.changed === false ? 'warning' : 'success',
+        title: result.changed === false ? 'No patch produced' : 'Patch proposal created',
+        message: `Proposal ${result.proposalId} · verification: ${result.verification?.state || 'unknown'}. Open the Fix & Verification Center to verify and approve it.`,
+      });
+    } catch (err) {
+      setNotice({ variant: 'warning', title: 'Fix generation not completed', message: errorText(err) });
+    } finally {
+      setFixing(false);
+    }
+  };
+
+  const findings = findingsData?.findings || [];
+  const counts = findingsData?.counts || {};
+  const groups = findingsData?.groups || null;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      <PageHeader
-        title="Repository Security Engine"
-        description="Detect secret exposures, OWASP vulnerabilities, CORS/CSRF misconfigurations, and dangerous code execution."
-        badge={
-          <Badge variant="danger" size="sm" icon={Shield}>
-            Security & AST Auditor
-          </Badge>
-        }
-        actions={
-          repoParam ? (
-            <Button variant="secondary" size="md" icon={RefreshCw} isLoading={loading} onClick={() => fetchSecurityAudit(repoParam)}>
-              Run Security Audit
-            </Button>
-          ) : null
-        }
-      />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <Button variant="primary" size="sm" icon={Play} isLoading={scanning} onClick={runScan}>Run security scan</Button>
+        <Button variant="secondary" size="sm" icon={RefreshCw} isLoading={loading} onClick={loadAll}>Refresh</Button>
+        <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>Scan uses bounded indexed excerpts plus external tools when enabled and available.</span>
+      </div>
 
-      {notice && (
-        <InlineNotice
-          variant={notice.variant}
-          title={notice.title}
-          onDismiss={() => setNotice(null)}
-        >
-          {notice.message}
-        </InlineNotice>
+      {notice && <InlineNotice variant={notice.variant} title={notice.title} onDismiss={() => setNotice(null)}>{notice.message}</InlineNotice>}
+      {error && <ErrorState title="Security data unavailable" message={error} onRetry={loadAll} />}
+
+      {loading && !summary ? (
+        <Skeleton height="180px" borderRadius="var(--radius-lg)" />
+      ) : summary && (
+        <Card style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <strong style={{ color: 'var(--text)', fontSize: 'var(--text-lg)' }}>Scan assurance</strong>
+            <Badge variant={classificationVariant(summary.classification)} size="sm">{summary.classification.replace('_', ' ')}</Badge>
+            {summary.latestScan && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>latest scan {new Date(summary.latestScan.createdAt).toLocaleString()} · status {summary.latestScan.status}</span>}
+          </div>
+          <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-sm)' }}>{summary.reason}</p>
+          <p style={{ color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}>{summary.assurance}</p>
+          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', fontSize: 'var(--text-sm)' }}>
+            <span>Total findings: <strong style={{ color: 'var(--text)' }}>{summary.counts?.total ?? 0}</strong></span>
+            {Object.entries(summary.counts?.bySeverity || {}).map(([key, value]) => (
+              <span key={key}>{key}: <strong style={{ color: 'var(--text)' }}>{value}</strong></span>
+            ))}
+          </div>
+          {summary.latestScan?.coverage && (
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+              Coverage: {summary.latestScan.coverage.filesScanned ?? 0}/{summary.latestScan.coverage.filesAvailable ?? 0} files
+              {summary.latestScan.coverage.excerptOnly ? ' · excerpt-only' : ''}
+              {summary.latestScan.coverage.truncated ? ' · truncated' : ''}
+              {summary.latestScan.coverage.toolStatuses ? Object.entries(summary.latestScan.coverage.toolStatuses).map(([name, tool]) => ` · ${name}: ${tool.status}${tool.reason ? ` (${tool.reason})` : ''}`).join('') : ''}
+            </div>
+          )}
+        </Card>
       )}
 
-      {scanSummary && !loading && (
-        <InlineNotice variant={coverageVariant} title="Scan coverage">
-          Scanned <strong>{scanSummary.scannedFiles}</strong> of{' '}
-          <strong>{scanSummary.supportedFiles}</strong> supported files ({scanSummary.totalFiles}{' '}
-          files in repository). AI-assisted review covered{' '}
-          <strong>{scanSummary.aiAudited}</strong>{' '}
-          {scanSummary.aiAudited === 1 ? 'priority file' : 'priority files'}.
-          {scanSummary.truncated &&
-            ` Static scan limited to the first ${scanSummary.staticCap} supported files.`}
-          {scanSummary.fetchFailures > 0 &&
-            ` ${scanSummary.fetchFailures} file(s) could not be downloaded.`}
-          {scanSummary.batchSkipped > 0 &&
-            ` ${scanSummary.batchSkipped} file(s) were skipped as too large.`}
-        </InlineNotice>
+      {tools && (
+        <Card style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <strong style={{ color: 'var(--text)' }}>External security tools</strong>
+          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+            {Object.values(tools.tools || {}).map((tool) => (
+              <div key={tool.tool} style={{ padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)', fontSize: 'var(--text-sm)' }}>
+                <strong style={{ color: 'var(--text)' }}>{tool.label || tool.tool}</strong>{' '}
+                <Badge variant={tool.status === 'available' ? 'success' : tool.status === 'disabled' ? 'neutral' : 'warning'} size="sm">{tool.status}</Badge>
+                {tool.reason && <div style={{ color: 'var(--text-muted)', fontSize: 'var(--text-xs)' }}>{tool.reason}</div>}
+                {tool.version && tool.status === 'available' && <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}>{tool.version}</div>}
+              </div>
+            ))}
+          </div>
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+            Tools run in a bounded child process against an explicitly configured workspace copy. Disabled or missing tools are reported honestly and never shown as clean.
+          </span>
+        </Card>
       )}
 
-      {error && <ErrorState title="Security Audit Error" message={error} />}
-
-      {!repoParam ? (
-        <EmptyState
-          icon={ShieldAlert}
-          title="No Repository Selected for Security Audit"
-          description="Please select a GitHub repository from the Repo Workbench to trigger an automated security scan."
-        />
-      ) : loading ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          <InlineNotice variant="info" title="Security audit running">
-            {describeProgress(scanProgress)}
-          </InlineNotice>
-          <Skeleton height="120px" borderRadius="var(--radius-lg)" />
-          <Skeleton height="120px" borderRadius="var(--radius-lg)" />
-          <Skeleton height="120px" borderRadius="var(--radius-lg)" />
+      <Card style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <Filter size={16} style={{ color: 'var(--primary)' }} />
+          <select aria-label="Severity filter" value={filters.severity} onChange={(event) => setFilters((prev) => ({ ...prev, severity: event.target.value }))}
+            style={{ padding: '0.4rem 0.6rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-strong)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text)', fontSize: 'var(--text-sm)' }}>
+            <option value="">All severities</option>
+            {['critical', 'high', 'medium', 'low', 'info'].map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          <select aria-label="Lifecycle filter" value={filters.status} onChange={(event) => setFilters((prev) => ({ ...prev, status: event.target.value }))}
+            style={{ padding: '0.4rem 0.6rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-strong)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text)', fontSize: 'var(--text-sm)' }}>
+            <option value="">All statuses</option>
+            {['new', 'confirmed', 'false_positive', 'accepted_risk', 'fixed', 'reopened'].map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          <select aria-label="Group findings" value={filters.groupBy} onChange={(event) => setFilters((prev) => ({ ...prev, groupBy: event.target.value }))}
+            style={{ padding: '0.4rem 0.6rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-strong)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text)', fontSize: 'var(--text-sm)' }}>
+            <option value="">No grouping</option>
+            {['severity', 'cwe', 'owasp', 'file', 'module', 'snapshot', 'scanDate', 'category', 'status'].map((item) => <option key={item} value={item}>Group by {item}</option>)}
+          </select>
+          <span style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+            {findingsData?.total ?? 0} finding(s){findingsData?.deduplication ? ' · deduplicated by stable finding key' : ''}
+          </span>
         </div>
-      ) : findings.length === 0 ? (
-        scanSummary && scanSummary.scannedFiles === 0 ? (
-          <InlineNotice variant="warning" title="No scannable files found">
-            None of the {scanSummary.totalFiles} repository files matched the supported source and
-            configuration file types. Try selecting a repository with application code.
-          </InlineNotice>
+
+        {groups && (
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {Object.entries(groups).map(([key, value]) => (
+              <Badge key={key} variant="neutral" size="sm">{key}: {value}</Badge>
+            ))}
+          </div>
+        )}
+
+        {counts.byLifecycle && Object.keys(counts.byLifecycle).length > 0 && (
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+            {Object.entries(counts.byLifecycle).map(([key, value]) => <Badge key={key} variant="neutral" size="sm">{key}: {value}</Badge>)}
+          </div>
+        )}
+
+        {loading && findings.length === 0 ? (
+          <Skeleton height="160px" />
+        ) : findings.length === 0 ? (
+          <EmptyState icon={Shield} title="No findings match the current filters" description={summary?.classification === 'not_run' ? 'Run a security scan to generate persisted findings.' : 'Findings appear after scans complete. Zero findings in a partial or excerpt-only scan does not mean the repository is secure.'} />
         ) : (
-          <Card
-            style={{
-              padding: '3rem 2rem',
-              textAlign: 'center',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '0.85rem',
-            }}
-          >
-            <CheckCircle2 size={44} style={{ color: 'var(--success)' }} />
-            <h3 style={{ fontSize: 'var(--text-xl)', fontWeight: 'var(--fw-bold)', color: 'var(--text)' }}>
-              No issues found in scanned files
-            </h3>
-            <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-md)', maxWidth: '44ch', lineHeight: 'var(--lh-relaxed)' }}>
-              {scanSummary
-                ? `No critical secrets or high-severity issues were detected in the ${scanSummary.scannedFiles} scanned files. This does not cover files that were skipped or unsupported.`
-                : 'No critical secrets or high-severity OWASP vulnerabilities were detected in the scanned files.'}
-            </p>
-          </Card>
-        )
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          {findings.map((f, idx) => (
-            <Card
-              key={idx}
-              style={{
-                borderLeft: `4px solid ${f.severity === 'critical' ? 'var(--danger)' : 'var(--warning)'}`,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '1rem',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <Badge variant={f.severity === 'critical' ? 'danger' : 'warning'} size="sm">
-                    {f.severity}
-                  </Badge>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+            {findings.map((finding) => (
+              <div key={finding.id} style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--surface-subtle)', overflow: 'hidden' }}>
+                <button
+                  type="button"
+                  onClick={() => openFinding(finding.id)}
+                  style={{ width: '100%', textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: '0.75rem', color: 'var(--text)' }}
+                >
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Badge variant={severityVariant(finding.severity)} size="sm">{finding.severity}</Badge>
+                    <strong>{finding.title}</strong>
+                    <Badge variant="neutral" size="sm">{finding.lifecycleStatus}</Badge>
+                    {finding.cwe && <Badge variant="neutral" size="sm">{finding.cwe}</Badge>}
+                    {finding.owasp && <Badge variant="neutral" size="sm">{finding.owasp}</Badge>}
+                  </div>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', marginTop: '0.3rem' }}>
+                    {finding.filePath || '(no file)'}{finding.startLine ? `:${finding.startLine}` : ''} · category {finding.category} · confidence {finding.confidence} · verification {finding.verificationStatus}
+                  </div>
+                </button>
 
-                  <h4 style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--fw-bold)', margin: 0, color: 'var(--text)' }}>
-                    {f.title}
-                  </h4>
-                </div>
-
-                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
-                  Confidence: <strong>{f.confidence || 'High'}</strong> | Location: <code style={{ color: 'var(--primary)' }}>{f.file}:{f.line || 1}</code>
-                </span>
+                {selectedId === finding.id && (
+                  <div style={{ padding: '0.75rem', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                    {detailLoading && <Skeleton height="80px" />}
+                    {detail?.finding && (
+                      <>
+                        {detail.finding.impact && <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text)' }}><strong>Impact:</strong> {detail.finding.impact}</p>}
+                        {detail.finding.recommendation && <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}><strong>Recommendation:</strong> {detail.finding.recommendation}</p>}
+                        {detail.finding.evidence && (
+                          <pre style={{ margin: 0, padding: '0.6rem', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-subtle)', border: '1px solid var(--border)', overflowX: 'auto', fontSize: 'var(--text-xs)', color: 'var(--text)' }}>{detail.finding.evidence}</pre>
+                        )}
+                        {detail.finding.provenance && (
+                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                            Provenance: analyzer {detail.finding.provenance.analyzer || 'unknown'} · source {detail.finding.provenance.source || 'unknown'} · excerptOnly {String(detail.finding.provenance.excerptOnly)} · verification {detail.finding.verificationStatus}
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          {LIFECYCLE_ACTIONS.map((action) => (
+                            <Button key={action.value} variant={action.variant} size="sm" disabled={updating} onClick={() => updateStatus(finding.id, action.value)}>
+                              {action.label}
+                            </Button>
+                          ))}
+                          <Button variant="primary" size="sm" icon={Wrench} isLoading={fixing} onClick={() => generateFix(detail.finding)}>
+                            Generate fix proposal
+                          </Button>
+                        </div>
+                        {detail.history?.length > 0 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                            <strong style={{ fontSize: 'var(--text-sm)', color: 'var(--text)' }}>History</strong>
+                            {detail.history.map((event) => (
+                              <div key={event.id} style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+                                {new Date(event.createdAt).toLocaleString()} — {event.fromStatus || 'new'} → {event.toStatus}{event.note ? ` (${event.note})` : ''}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {detail.evidence?.length > 0 && (
+                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                            Stored evidence rows: {detail.evidence.length}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
-
-              {f.impact && (
-                <p style={{ fontSize: 'var(--text-base)', color: 'var(--text-muted)', margin: 0, lineHeight: 'var(--lh-relaxed)' }}>
-                  <strong>Impact:</strong> {f.impact}
-                </p>
-              )}
-
-              {f.evidence && (
-                <div style={{ padding: '0.75rem 1rem', backgroundColor: '#0d1117', color: '#ff7b72', borderRadius: 'var(--radius-md)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-base)', overflowX: 'auto' }}>
-                  <code>{f.evidence}</code>
-                </div>
-              )}
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginTop: '0.25rem' }}>
-                <span style={{ fontSize: 'var(--text-base)', color: 'var(--text-muted)' }}>
-                  <strong>Recommended Fix:</strong> {f.fix}
-                </span>
-
-                <Button variant="primary" size="sm" icon={Sparkles} isLoading={generatingPatch} onClick={() => handleGenerateFix(f)}>
-                  Fix This Vulnerability
-                </Button>
-              </div>
-            </Card>
-          ))}
-        </div>
-      )}
-
-      {/* Diff Viewer Modal */}
-      {activePatch && (
-        <DiffViewer
-          changeRequest={activePatch}
-          onApply={() => {
-            setNotice({
-              variant: 'success',
-              title: 'Fix preview applied locally',
-              message: 'No changes were pushed to GitHub.',
-            });
-            setActivePatch(null);
-          }}
-          onReject={() => setActivePatch(null)}
-          onClose={() => setActivePatch(null)}
-        />
-      )}
+            ))}
+          </div>
+        )}
+      </Card>
     </div>
   );
 }
+
+export default SecurityPage;

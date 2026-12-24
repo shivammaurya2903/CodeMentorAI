@@ -1,11 +1,21 @@
 /**
- * Repository Indexing Engine
- * Builds a deterministic index of a codebase, extracting structure,
- * dependencies, key routes, components, entry points, and symbol relationships.
+ * Repository Indexing Engine (legacy compatibility surface).
+ *
+ * Builds a deterministic in-memory index of a codebase for legacy API routes.
+ * Directory trees use null-prototype objects and defineProperty so file paths
+ * such as `__proto__`, `constructor` or `prototype` cannot pollute Object.prototype.
  */
 
 const path = require('path');
 const { redactSecrets, isSensitiveFile } = require('./secretDetector');
+
+const DANGEROUS_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
+const MAX_SYMBOLS_PER_FILE = 50;
+const MAX_SEARCH_RESULTS = 100;
+
+function createTreeNode() {
+  return Object.create(null);
+}
 
 class RepositoryIndexer {
   constructor() {
@@ -13,7 +23,7 @@ class RepositoryIndexer {
   }
 
   /**
-   * Deterministically analyze files array and content map
+   * Deterministically analyze files array and content map.
    * @param {string} repoId e.g. "owner/repo"
    * @param {Array<{path: string, content?: string}>} fileList
    */
@@ -21,7 +31,7 @@ class RepositoryIndexer {
     const startTime = Date.now();
 
     const fileMap = new Map();
-    const directoryTree = {};
+    const directoryTree = createTreeNode();
     const languages = {};
     const dependencies = { dependencies: {}, devDependencies: {} };
     const entryPoints = [];
@@ -33,8 +43,12 @@ class RepositoryIndexer {
     let secretCount = 0;
 
     for (const item of fileList) {
-      const filePath = item.path;
-      if (!filePath) continue;
+      const rawPath = item?.path;
+      if (!rawPath || typeof rawPath !== 'string') continue;
+      // Normalize to POSIX-style relative paths and strip traversal segments.
+      const normalized = rawPath.replace(/\\/g, '/');
+      if (normalized.startsWith('/') || normalized.split('/').includes('..')) continue;
+      const filePath = normalized;
 
       const ext = path.extname(filePath).toLowerCase();
       const lang = this._detectLanguage(ext, filePath);
@@ -46,26 +60,20 @@ class RepositoryIndexer {
       const isEntry = this._isEntryPoint(filePath);
       if (isEntry) entryPoints.push(filePath);
 
-      const rawContent = item.content || '';
-      const redactedContent = redactSecrets(rawContent, filePath);
-      if (rawContent !== redactedContent) secretCount++;
+      const rawContent = typeof item.content === 'string' ? item.content : '';
+      const sensitive = isSensitiveFile(filePath);
+      const redactedContent = sensitive ? '' : redactSecrets(rawContent, filePath);
+      if (!sensitive && rawContent && rawContent !== redactedContent) secretCount += 1;
 
       // Extract symbols (functions, classes, exports)
-      if (rawContent && !isSensitiveFile(filePath)) {
+      if (rawContent && !sensitive) {
         const fileSymbols = this._extractSymbols(filePath, rawContent);
         symbols.push(...fileSymbols);
 
-        if (this._isRouteFile(filePath, rawContent)) {
-          routes.push(filePath);
-        }
-        if (this._isComponentFile(filePath, rawContent)) {
-          components.push(filePath);
-        }
-        if (this._isServiceFile(filePath, rawContent)) {
-          services.push(filePath);
-        }
+        if (this._isRouteFile(filePath, rawContent)) routes.push(filePath);
+        if (this._isComponentFile(filePath, rawContent)) components.push(filePath);
+        if (this._isServiceFile(filePath, rawContent)) services.push(filePath);
 
-        // Parse package manifests
         if (filePath.endsWith('package.json')) {
           try {
             const pkg = JSON.parse(rawContent);
@@ -86,6 +94,7 @@ class RepositoryIndexer {
         lines: rawContent ? rawContent.split('\n').length : 0,
         isTest,
         isEntry,
+        isSensitive: sensitive,
         content: redactedContent,
       });
 
@@ -190,7 +199,7 @@ class RepositoryIndexer {
     );
   }
 
-  _isServiceFile(filePath, content) {
+  _isServiceFile(filePath) {
     const lower = filePath.toLowerCase();
     return (
       lower.includes('services/') ||
@@ -204,10 +213,9 @@ class RepositoryIndexer {
     const symbols = [];
     const lines = content.split('\n');
 
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
 
-      // Functions: function foo(), const foo = () =>
       const funcMatch = line.match(/(?:async\s+)?function\s+([a-zA-Z0-9_$]+)|const\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s*)?\(/);
       if (funcMatch) {
         const name = funcMatch[1] || funcMatch[2];
@@ -216,13 +224,11 @@ class RepositoryIndexer {
         }
       }
 
-      // Classes: class Foo
       const classMatch = line.match(/class\s+([a-zA-Z0-9_$]+)/);
       if (classMatch) {
         symbols.push({ name: classMatch[1], type: 'class', file: filePath, line: i + 1 });
       }
 
-      // Routes: app.get('/path', ...), router.post('/path', ...)
       const routeMatch = line.match(/(?:app|router)\.(get|post|put|delete|patch)\s*\(\s*['"]([^'"]+)['"]/);
       if (routeMatch) {
         symbols.push({
@@ -232,21 +238,37 @@ class RepositoryIndexer {
           line: i + 1,
         });
       }
+      if (symbols.length >= MAX_SYMBOLS_PER_FILE) break;
     }
 
-    return symbols.slice(0, 50); // limit per file
+    return symbols.slice(0, MAX_SYMBOLS_PER_FILE);
   }
 
   _addToTree(tree, filePath) {
-    const parts = filePath.split('/');
+    const parts = filePath.split('/').filter(Boolean);
     let current = tree;
-    for (let i = 0; i < parts.length; i++) {
+    for (let i = 0; i < parts.length; i += 1) {
       const part = parts[i];
+      const safeKey = DANGEROUS_SEGMENTS.has(part) ? `[${part}]` : part;
       if (i === parts.length - 1) {
-        current[part] = null; // file leaf
+        Object.defineProperty(current, safeKey, {
+          value: null,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       } else {
-        current[part] = current[part] || {};
-        current = current[part];
+        let next = Object.prototype.hasOwnProperty.call(current, safeKey) ? current[safeKey] : undefined;
+        if (!next || typeof next !== 'object') {
+          next = createTreeNode();
+          Object.defineProperty(current, safeKey, {
+            value: next,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        current = next;
       }
     }
   }

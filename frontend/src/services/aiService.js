@@ -1,13 +1,19 @@
 import { api } from './api';
 
 export function normalizeReviewResponse(data = {}) {
+  const state = data.state || data.meta?.state || (data.status === 'ok' ? 'completed' : data.status === 'unavailable' ? 'unavailable' : 'unknown');
   return {
-    score: typeof data.score === 'number' ? data.score : 0,
-    summary: data.summary || 'Code review completed.',
+    score: typeof data.score === 'number' && Number.isFinite(data.score) ? data.score : null,
+    scores: data.scores || {},
+    summary: data.summary || (state === 'completed' ? 'Review completed.' : 'Review summary is unavailable.'),
     issues: Array.isArray(data.issues) ? data.issues : [],
     improvements: Array.isArray(data.improvements) ? data.improvements : [],
     reviewed_code: data.reviewed_code || '',
     refactored_code: data.refactored_code || data.optimized_code || data.fixed_code || '',
+    state,
+    status: data.status || null,
+    validation: data.validation || null,
+    meta: data.meta || null,
   };
 }
 
@@ -17,15 +23,19 @@ export function normalizeAnalysisResponse(data = {}) {
     : data.analysis
     ? [{ type: 'analysis', severity: 'medium', description: data.analysis, fix: data.fixes || '' }]
     : [];
+  const state = data.state || data.meta?.state || null;
 
   return {
-    analysis: data.analysis || 'Analysis completed.',
+    analysis: data.analysis || (state === 'failed' || state === 'unavailable' ? 'Analysis is unavailable.' : 'Analysis completed.'),
     fixes: data.fixes || '',
     fixed_code: data.fixed_code || data.refactored_code || '',
     refactored_code: data.fixed_code || data.refactored_code || '',
     issues,
-    score: typeof data.score === 'number' ? data.score : null,
+    score: typeof data.score === 'number' && Number.isFinite(data.score) ? data.score : null,
     summary: data.summary || data.analysis || 'Code analysis complete.',
+    state,
+    validation: data.validation || null,
+    meta: data.meta || null,
   };
 }
 
@@ -100,5 +110,23 @@ export const aiService = {
       : { message, code, language, ...options };
     const raw = await api.post('/api/chat', payload);
     return normalizeChatResponse(raw);
+  },
+
+  async getStatus() {
+    return api.get('/api/v1/ai/status');
+  },
+
+  async getPolicy(repositoryId = null) {
+    const query = repositoryId ? `?repositoryId=${encodeURIComponent(repositoryId)}` : '';
+    return api.get(`/api/v1/ai/policy${query}`);
+  },
+
+  async getConsent(repositoryId = null) {
+    const query = repositoryId ? `?repositoryId=${encodeURIComponent(repositoryId)}` : '';
+    return api.get(`/api/v1/ai/consent${query}`);
+  },
+
+  async setConsent(repositoryId, granted) {
+    return api.put('/api/v1/ai/consent', { repositoryId: repositoryId || null, granted: Boolean(granted) });
   },
 };

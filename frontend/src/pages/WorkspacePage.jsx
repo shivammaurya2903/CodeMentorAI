@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   FolderGit2,
@@ -7,752 +7,467 @@ import {
   Sparkles,
   FileCode,
   Search,
-  Code,
   Bot,
-  Layers,
-  CheckCircle,
+  CheckCircle2,
+  GitBranch,
+  Shield,
+  Wrench,
+  Boxes,
 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useGithubAuth } from '../context/GithubAuthContext';
-import { githubService } from '../services/githubService';
-import { aiService } from '../services/aiService';
-import { api } from '../services/api';
+import { useActiveRepository } from '../hooks/useActiveRepository';
+import { v2 } from '../services/v2';
 import { getLanguageFromPath } from '../utils/language';
-import { setSelectedRepo as saveSelectedRepo } from '../utils/repoSelection';
 import { GithubConnect } from '../components/github/GithubConnect';
-import { RepositoryList } from '../components/github/RepositoryList';
 import { FileTree } from '../components/github/FileTree';
-import { ArchitectureViewer } from '../components/github/ArchitectureViewer';
 import { CodeViewer } from '../components/code/CodeViewer';
 import { Button } from '../components/ui/Button';
-import { ScoreCard } from '../components/review/ScoreCard';
-import { IssueList } from '../components/review/IssueList';
-import { RefactoredCode } from '../components/review/RefactoredCode';
-import { ContextSelector } from '../components/chat/ContextSelector';
-import { AnswerModeSelector } from '../components/chat/AnswerModeSelector';
-import { DiffViewer } from '../components/fixes/DiffViewer';
-import { Skeleton, ErrorState } from '../components/ui/EmptyState';
+import { Card, Badge } from '../components/ui/Card';
+import { PageHeader } from '../components/ui/PageHeader';
+import { EmptyState, ErrorState, Skeleton } from '../components/ui/EmptyState';
 import { InlineNotice } from '../components/ui/InlineNotice';
+import useWorkspaceStore from '../store/useWorkspaceStore';
+
+const PAGE_SIZE = 8;
+
+function errorText(error) {
+  if (!error) return 'Unknown error';
+  const code = error.code || error.data?.code;
+  const state = error.state || error.data?.state;
+  const base = error.message || 'Request failed';
+  return `${base}${code ? ` (${code})` : ''}${state ? ` [state: ${state}]` : ''}`;
+}
 
 export function WorkspacePage() {
-  const { connected, user, loading: authLoading, refreshStatus, logout } = useGithubAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const repoParam = searchParams.get('repo');
+  const [, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
+  const { connected, loading: authLoading } = useGithubAuth();
+  const repoState = useActiveRepository();
+  const { repositories, repository, setRepository, isLoading } = repoState;
+  const { setSnapshotId } = useWorkspaceStore();
 
-  const [repos, setRepos] = useState([]);
-  const [loadingRepos, setLoadingRepos] = useState(false);
-
-  const [selectedRepo, setSelectedRepo] = useState(repoParam || null);
-  const [files, setFiles] = useState([]);
-  const [loadingFiles, setLoadingFiles] = useState(false);
-
-  const [selectedFile, setSelectedFile] = useState(null);
+  const [repoFilter, setRepoFilter] = useState('');
+  const [page, setPage] = useState(0);
+  const [ref, setRef] = useState('');
+  const [tree, setTree] = useState(null);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState(null);
+  const [fileFilter, setFileFilter] = useState('');
+  const [selectedFile, setSelectedFile] = useState('');
   const [fileContent, setFileContent] = useState('');
-  const [loadingContent, setLoadingContent] = useState(false);
-
-  // Indexing & Search
-  const [indexing, setIndexing] = useState(false);
-  const [indexStatus, setIndexStatus] = useState(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState([]);
-  const [searching, setSearching] = useState(false);
-
-  // AI Assistant Chat & Context Controls
-  const [mobileTab, setMobileTab] = useState('tree'); // 'tree' | 'code' | 'ai'
-  const [contextScope, setContextScope] = useState('current_file');
-  const [answerMode, setAnswerMode] = useState('developer');
-  const [chatMessages, setChatMessages] = useState([]);
-  const [chatInput, setChatInput] = useState('');
-  const [sendingChat, setSendingChat] = useState(false);
-
-  // Review & Patch state
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analysisResult, setAnalysisResult] = useState(null);
-  const [activePatch, setActivePatch] = useState(null);
-  const [error, setError] = useState(null);
+  const [fileLoading, setFileLoading] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [indexing, setIndexing] = useState(false);
+  const [snapshot, setSnapshot] = useState(null);
 
-  // Trigger repository fetch when connected changes
-  useEffect(() => {
-    if (connected) {
-      setLoadingRepos(true);
-      api.get('/api/github/repos')
-        .then(data => {
-          const repoList = Array.isArray(data) ? data : (data?.repos || []);
-          setRepos(repoList);
-        })
-        .catch(async (err) => {
-          console.error('Failed to load repositories:', err);
-          if (err?.status === 401) {
-            // Re-check status before forcing logout to prevent transient race conditions
-            const freshStatus = await refreshStatus();
-            if (!freshStatus) {
-              logout();
-            }
-          } else {
-            setError(err?.message || 'Failed to load GitHub repositories.');
-          }
-        })
-        .finally(() => {
-          setLoadingRepos(false);
-        });
-    } else {
-      setRepos([]);
-      setLoadingRepos(false);
-    }
-  }, [connected, refreshStatus, logout]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState(null);
+  const [searchError, setSearchError] = useState(null);
 
-  // Load repo file tree & index status
-  const fetchRepoFiles = useCallback(async (repoName) => {
-    if (!repoName) return;
-    setLoadingFiles(true);
-    setError(null);
-    setFiles([]);
-    setSelectedFile(null);
-    setFileContent('');
-    setAnalysisResult(null);
-
-    try {
-      const data = await api.get(`/api/github/repo-files?repo=${encodeURIComponent(repoName)}`);
-      const fileList = Array.isArray(data) ? data : (data?.files || []);
-      setFiles(fileList);
-
-      const status = await githubService.getRepositoryStatus(repoName);
-      setIndexStatus(status.indexed ? status : null);
-    } catch (err) {
-      const is401 = err?.status === 401 || err?.response?.status === 401 || String(err?.message).includes('401');
-      if (is401) {
-        const freshStatus = await refreshStatus();
-        if (!freshStatus) {
-          await logout();
-          return;
-        }
-      }
-      setError(err.message || 'Unable to fetch repository tree.');
-    } finally {
-      setLoadingFiles(false);
-    }
-  }, [logout, refreshStatus]);
+  const [analysis, setAnalysis] = useState(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState(null);
 
   useEffect(() => {
-    if (repoParam) {
-      setSelectedRepo(repoParam);
-      saveSelectedRepo(repoParam);
-      fetchRepoFiles(repoParam);
-    } else {
-      setSelectedRepo(null);
-      setFiles([]);
-      setSelectedFile(null);
+    if (repository) {
+      setRef(repository.defaultBranch || 'main');
+      setTree(null);
+      setSelectedFile('');
       setFileContent('');
-      setAnalysisResult(null);
-      setSearchResults([]);
-      setSearchQuery('');
+      setAnalysis(null);
+      setSearchResults(null);
+      setSnapshot(repository.latestSnapshot || null);
+      setTreeError(null);
     }
-  }, [repoParam, fetchRepoFiles]);
+  }, [repository?.id]);
 
-  const handleIndexRepo = async () => {
-    if (!selectedRepo) return;
+  useEffect(() => {
+    if (!repository) return;
+    let active = true;
+    setTreeLoading(true);
+    setTreeError(null);
+    v2.repositories.tree(repository.id, { ref: ref || repository.defaultBranch })
+      .then((data) => {
+        if (!active) return;
+        setTree(data);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setTreeError(error);
+      })
+      .finally(() => {
+        if (active) setTreeLoading(false);
+      });
+    return () => { active = false; };
+  }, [repository?.id, ref]);
+
+  const filteredRepos = useMemo(() => {
+    const query = repoFilter.trim().toLowerCase();
+    return repositories.filter((repo) => !query || repo.fullName.toLowerCase().includes(query) || String(repo.language || '').toLowerCase().includes(query));
+  }, [repositories, repoFilter]);
+  const pageCount = Math.max(1, Math.ceil(filteredRepos.length / PAGE_SIZE));
+  const pagedRepos = filteredRepos.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
+  useEffect(() => { if (page >= pageCount) setPage(0); }, [page, pageCount]);
+
+  const filteredFiles = useMemo(() => {
+    const files = tree?.files || [];
+    const query = fileFilter.trim().toLowerCase();
+    if (!query) return files;
+    return files.filter((file) => file.path.toLowerCase().includes(query));
+  }, [tree, fileFilter]);
+
+  const handleSelectRepo = (repoId) => {
+    setRepository(repoId);
+    const next = new URLSearchParams();
+    next.set('repo', repoId);
+    setSearchParams(next, { replace: true });
+  };
+
+  const handleBack = () => {
+    const next = new URLSearchParams();
+    setSearchParams(next, { replace: true });
+    useWorkspaceStore.setState({ repositoryId: null, repositoryFullName: null, snapshotId: null });
+  };
+
+  const handleIndex = async () => {
+    if (!repository) return;
     setIndexing(true);
+    setNotice(null);
     try {
-      const res = await githubService.indexRepository(selectedRepo);
-      setIndexStatus(res);
-      setContextScope('indexed_repo');
-    } catch (err) {
-      setError(`Indexing failed: ${err.message}`);
+      const result = await v2.repositories.index(repository.id, { ref: ref || repository.defaultBranch });
+      setSnapshot(result);
+      if (result.snapshotId) setSnapshotId(result.snapshotId);
+      await queryClient.invalidateQueries({ queryKey: ['v2', 'repositories'] });
+      setNotice({
+        variant: result.truncated ? 'warning' : 'success',
+        title: 'Repository indexed',
+        message: `Snapshot ${String(result.commitSha || '').slice(0, 10)} indexed ${result.filesProcessed ?? 0} of ${result.filesTotal ?? 0} files (skipped ${result.filesSkipped ?? 0}, failed ${result.filesFailed ?? 0}). ${result.truncated ? `Truncated: ${result.reason || 'limits reached'}` : ''}`,
+      });
+    } catch (error) {
+      setNotice({ variant: 'danger', title: 'Indexing failed', message: errorText(error) });
     } finally {
       setIndexing(false);
     }
   };
 
-  const handleSearch = async (e) => {
-    e.preventDefault();
-    if (!selectedRepo || !searchQuery.trim()) return;
-    setSearching(true);
+  const handleSelectFile = async (path) => {
+    if (!repository || !path) return;
+    setSelectedFile(path);
+    setFileLoading(true);
+    setFileContent('');
+    setAnalysis(null);
+    setAnalysisError(null);
     try {
-      const res = await githubService.searchRepository(selectedRepo, searchQuery);
-      setSearchResults(res.results || []);
-    } catch {
-      // Search failure is non-critical; UI remains functional
+      const data = await v2.repositories.file(repository.id, { path, ref: ref || repository.defaultBranch });
+      setFileContent(data.content || '');
+    } catch (error) {
+      setFileContent('');
+      setNotice({ variant: 'danger', title: 'File content unavailable', message: errorText(error) });
+    } finally {
+      setFileLoading(false);
+    }
+  };
+
+  const handleSearch = async (event) => {
+    event.preventDefault();
+    if (!repository || !searchQuery.trim()) return;
+    setSearching(true);
+    setSearchError(null);
+    setSearchResults(null);
+    try {
+      const result = await v2.repositories.search(repository.id, { query: searchQuery.trim(), maxResults: 25 });
+      setSearchResults(result);
+    } catch (error) {
+      setSearchError(errorText(error));
     } finally {
       setSearching(false);
     }
   };
 
-  const handleSelectRepo = (repoFullName) => {
-    saveSelectedRepo(repoFullName);
-    setSearchParams({ repo: repoFullName });
-  };
-
-  const handleBackToRepos = () => {
-    saveSelectedRepo(null);
-    setSelectedRepo(null);
-    setSearchParams({});
-    setFiles([]);
-    setSelectedFile(null);
-    setFileContent('');
-    setAnalysisResult(null);
-    setSearchResults([]);
-    setSearchQuery('');
-  };
-
-  const handleSelectFile = async (path) => {
-    if (!selectedRepo || !path) return;
-    setSelectedFile(path);
-    setLoadingContent(true);
-    setAnalysisResult(null);
-    setMobileTab('code');
-
-    try {
-      const content = await githubService.getFileContent(selectedRepo, path);
-      setFileContent(content);
-    } catch (err) {
-      setFileContent(`// Error loading file content: ${err.message}`);
-    } finally {
-      setLoadingContent(false);
-    }
-  };
-
-  const handleAnalyzeFile = async (type = 'review') => {
-    if (!selectedRepo || !selectedFile) return;
+  const handleReviewFile = async (type) => {
+    if (!selectedFile || !fileContent) return;
     setAnalyzing(true);
-    setError(null);
+    setAnalysisError(null);
+    setAnalysis(null);
     try {
-      const res = await githubService.analyzeRepoFile(
-        selectedRepo,
-        selectedFile,
-        type,
-        getLanguageFromPath(selectedFile)
-      );
-      setAnalysisResult(res);
-    } catch (err) {
-      setError(`AI analysis failed: ${err.message}`);
+      const body = { code: fileContent, language: getLanguageFromPath(selectedFile), filePath: selectedFile };
+      const result = type === 'explain' ? await v2.analysis.explain(body) : await v2.analysis.review(body);
+      setAnalysis({ type, ...result });
+    } catch (error) {
+      setAnalysisError(errorText(error));
     } finally {
       setAnalyzing(false);
     }
   };
 
-  const handleGenerateFixForIssue = async (issue) => {
-    if (!selectedFile || !fileContent) return;
-    try {
-      const patch = await githubService.generatePatch(
-        selectedFile,
-        fileContent,
-        issue.description,
-        issue.fix
-      );
-      setActivePatch(patch);
-    } catch (err) {
-      setNotice({
-        variant: 'danger',
-        title: 'Patch generation failed',
-        message: err.message || 'Unable to generate a fix preview.',
-      });
-    }
-  };
+  if (authLoading) {
+    return <Skeleton height="320px" borderRadius="var(--radius-xl)" />;
+  }
 
-  const handleSendChat = async (e) => {
-    e.preventDefault();
-    if (!chatInput.trim() || sendingChat) return;
-
-    const userMsg = { role: 'user', content: chatInput };
-    setChatMessages((prev) => [...prev, userMsg]);
-    const currentMsg = chatInput;
-    setChatInput('');
-    setSendingChat(true);
-
-    try {
-      const history = chatMessages
-        .filter((m) => m && m.content)
-        .slice(-10)
-        .map((m) => ({
-          role: m.role === 'user' ? 'user' : 'assistant',
-          content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
-        }));
-
-      const data = await aiService.chatWithAI({
-        message: currentMsg,
-        code: contextScope === 'current_file' ? fileContent : '',
-        language: getLanguageFromPath(selectedFile),
-        history,
-        mode: answerMode,
-        scope: contextScope,
-        repo: selectedRepo,
-        currentFilePath: selectedFile || '',
-      });
-
-      const replyText = typeof data?.reply === 'string'
-        ? data.reply
-        : (data?.reply ? JSON.stringify(data.reply, null, 2) : 'AI response unavailable.');
-
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: replyText,
-          cited_files: data?.cited_files || [],
-          fix: data?.fix,
-          improved_code: data?.improved_code,
-        },
-      ]);
-    } catch (err) {
-      setChatMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: `AI Error: ${err.message}` },
-      ]);
-    } finally {
-      setSendingChat(false);
-    }
-  };
-
-  if (authLoading && !connected) {
+  if (!connected) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', padding: '1rem 0' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        <PageHeader title="Repository Workbench" description="Browse installation-scoped repositories, immutable snapshots, files and server-built context." />
+        <GithubConnect />
+      </div>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         <Skeleton height="80px" borderRadius="var(--radius-lg)" />
         <Skeleton height="320px" borderRadius="var(--radius-lg)" />
       </div>
     );
   }
 
-  if (!connected) {
+  if (!repository) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-        <div>
-          <h1 style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--fw-extrabold)', color: 'var(--text)' }}>
-            GitHub Repository Workbench
-          </h1>
-          <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-md)', lineHeight: 'var(--lh-relaxed)' }}>
-            Connect GitHub to list repositories, build repository context indices, and execute AI code fixes.
-          </p>
-        </div>
-        <GithubConnect />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        <PageHeader
+          title="Repository Workbench"
+          description="Select an authorized repository to browse files, inspect indexed snapshot coverage and review code."
+          actions={<Button variant="secondary" size="sm" icon={RefreshCw} onClick={() => repoState.refetch()}>Refresh</Button>}
+        />
+        {repoState.error && <ErrorState title="Repository list unavailable" message={errorText(repoState.error)} />}
+        {repositories.length === 0 ? (
+          <EmptyState
+            icon={FolderGit2}
+            title="No repositories available"
+            description="Install the CodeMentorAI GitHub App on a repository or ask a manager to grant you access. Repository access is verified server-side on every request."
+          />
+        ) : (
+          <Card style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <input
+              type="search"
+              value={repoFilter}
+              onChange={(event) => { setRepoFilter(event.target.value); setPage(0); }}
+              placeholder="Filter repositories by name or language…"
+              aria-label="Filter repositories"
+              style={{ padding: '0.6rem 0.85rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-strong)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text)' }}
+            />
+            {pagedRepos.map((repo) => (
+              <div key={repo.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.85rem', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <strong style={{ color: 'var(--text)' }}>{repo.fullName}</strong>
+                    <Badge variant={repo.private ? 'warning' : 'neutral'} size="sm">{repo.private ? 'Private' : 'Public'}</Badge>
+                    {repo.role && <Badge variant="info" size="sm">{repo.role}</Badge>}
+                  </div>
+                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
+                    {repo.language || 'Unknown language'} · branch {repo.defaultBranch}
+                    {repo.latestSnapshot ? ` · snapshot ${repo.latestSnapshot.commitSha?.slice(0, 7)} (${repo.latestSnapshot.status})` : ' · not indexed'}
+                  </span>
+                </div>
+                <Button variant="primary" size="sm" onClick={() => handleSelectRepo(repo.id)}>Open repository</Button>
+              </div>
+            ))}
+            {pageCount > 1 && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Button variant="secondary" size="sm" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>Previous</Button>
+                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>Page {page + 1} of {pageCount}</span>
+                <Button variant="secondary" size="sm" disabled={page >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}>Next</Button>
+              </div>
+            )}
+          </Card>
+        )}
       </div>
     );
   }
 
+  const coverage = snapshot || repoState.repository?.latestSnapshot || null;
+  const displaySnapshot = snapshot?.snapshotId ? snapshot : coverage;
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      {/* Top Workspace Header Bar */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-          {selectedRepo && (
-            <Button variant="secondary" size="sm" icon={ArrowLeft} onClick={handleBackToRepos}>
-              All Repos
-            </Button>
-          )}
-          <h1 style={{ fontSize: 'var(--text-2xl)', fontWeight: 'var(--fw-extrabold)', display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--text)' }}>
-            <FolderGit2 size={24} style={{ color: 'var(--primary)' }} />
-            {selectedRepo ? selectedRepo : 'GitHub Repository Workbench'}
-          </h1>
-        </div>
-
-        {/* Connection status indicator */}
-        {user && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem 1rem', backgroundColor: 'var(--success-subtle)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--success-border)' }}>
-            {(user.avatarUrl || user.avatar_url) ? (
-              <img src={user.avatarUrl || user.avatar_url} alt={user.login} style={{ width: '28px', height: '28px', borderRadius: '50%', objectFit: 'cover' }} />
-            ) : (
-              <div style={{ width: '28px', height: '28px', borderRadius: '50%', backgroundColor: 'var(--primary)', color: 'var(--text-inverse)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 'bold', fontSize: 'var(--text-xs)' }}>
-                {user.login?.charAt(0)?.toUpperCase() || 'U'}
-              </div>
-            )}
-            <div style={{ display: 'flex', flexDirection: 'column', lineHeight: '1.2' }}>
-              <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--fw-semibold)', color: 'var(--text)' }}>
-                {user.name || user.login}
-              </span>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--success)', fontWeight: 500 }}>
-                <CheckCircle size={10} style={{ display: 'inline-block', marginRight: '2px' }} /> Connected
-              </span>
-            </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      <PageHeader
+        title={repository.fullName}
+        description="Browse files at a branch/commit ref, run AI review on a file, and inspect snapshot coverage. Repository content is fetched through the server-side GitHub App installation."
+        badge={<Badge variant="primary" size="sm" icon={FolderGit2}>{repository.role || 'GRANTEE'}</Badge>}
+        actions={
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <Button variant="secondary" size="sm" icon={ArrowLeft} onClick={handleBack}>Repositories</Button>
+            <Button variant="primary" size="sm" icon={Sparkles} isLoading={indexing} onClick={handleIndex}>Index repository</Button>
           </div>
-        )}
+        }
+      />
 
-        {selectedRepo && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <Button
-              variant={indexStatus ? 'secondary' : 'primary'}
-              size="sm"
-              icon={Sparkles}
-              isLoading={indexing}
-              onClick={handleIndexRepo}
-            >
-              {indexStatus ? 'Re-Index Repo' : 'Index Repository'}
-            </Button>
+      {notice && <InlineNotice variant={notice.variant} title={notice.title} onDismiss={() => setNotice(null)}>{notice.message}</InlineNotice>}
 
-            <Button variant="secondary" size="sm" icon={RefreshCw} onClick={() => fetchRepoFiles(selectedRepo)}>
-              Refresh Tree
-            </Button>
-          </div>
-        )}
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <GitBranch size={16} style={{ color: 'var(--primary)' }} />
+        <input
+          aria-label="Git ref"
+          value={ref}
+          onChange={(event) => setRef(event.target.value)}
+          placeholder="Branch, tag or commit SHA"
+          style={{ padding: '0.45rem 0.65rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-strong)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text)', minWidth: '220px', fontSize: 'var(--text-sm)' }}
+        />
+        <Button variant="secondary" size="sm" icon={RefreshCw} isLoading={treeLoading} onClick={() => setRef((value) => value.trim() || repository.defaultBranch)}>Load ref</Button>
+        {tree?.commitSha && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>commit {tree.commitSha.slice(0, 10)} {tree.truncated ? '· tree truncated' : ''}</span>}
       </div>
 
-      {error && <ErrorState title="Workbench Error" message={error} />}
+      {treeError && <ErrorState title="Repository tree unavailable" message={errorText(treeError)} onRetry={() => setRef((value) => value.trim() || repository.defaultBranch)} />}
 
-      {notice && (
-        <InlineNotice
-          variant={notice.variant}
-          title={notice.title}
-          onDismiss={() => setNotice(null)}
-        >
-          {notice.message}
-        </InlineNotice>
+      {displaySnapshot && (
+        <Card style={{ padding: '0.85rem 1rem', display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center', fontSize: 'var(--text-sm)' }}>
+          <strong style={{ color: 'var(--text)' }}>Indexed snapshot</strong>
+          {displaySnapshot.commitSha && <span>commit <code>{String(displaySnapshot.commitSha).slice(0, 10)}</code></span>}
+          {displaySnapshot.status && <Badge variant={displaySnapshot.truncated ? 'warning' : 'success'} size="sm">{displaySnapshot.status}</Badge>}
+          <span>processed {displaySnapshot.filesProcessed ?? 0}/{displaySnapshot.filesTotal ?? 0}</span>
+          <span>skipped {displaySnapshot.filesSkipped ?? 0}</span>
+          <span>failed {displaySnapshot.filesFailed ?? 0}</span>
+          <span>unsupported {displaySnapshot.filesUnsupported ?? 0}</span>
+          {displaySnapshot.truncated && <span style={{ color: 'var(--warning)' }}>truncated: {displaySnapshot.reason || 'limit reached'}</span>}
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>
+            <Badge variant="neutral" size="sm">excerpt-only analysis</Badge>
+          </span>
+        </Card>
       )}
 
-      {/* Main Workspace Layout */}
-      {!selectedRepo ? (
-        <RepositoryList repos={repos} loading={loadingRepos} onSelectRepo={handleSelectRepo} />
-      ) : (
-        <>
-          {/* Pane Tab Controls */}
-          <div className="workspace-tabs" role="group" aria-label="Workspace pane selector" style={{ gap: '0.5rem', marginBottom: '0.5rem' }}>
-            <Button
-              variant={mobileTab === 'tree' ? 'primary' : 'secondary'}
-              size="sm"
-              icon={Layers}
-              aria-pressed={mobileTab === 'tree'}
-              onClick={() => setMobileTab('tree')}
-              fullWidth
-            >
-              Files
-            </Button>
-            <Button
-              variant={mobileTab === 'code' ? 'primary' : 'secondary'}
-              size="sm"
-              icon={Code}
-              aria-pressed={mobileTab === 'code'}
-              onClick={() => setMobileTab('code')}
-              fullWidth
-            >
-              Code
-            </Button>
-            <Button
-              variant={mobileTab === 'ai' ? 'primary' : 'secondary'}
-              size="sm"
-              icon={Bot}
-              aria-pressed={mobileTab === 'ai'}
-              onClick={() => setMobileTab('ai')}
-              fullWidth
-            >
-              AI Partner
-            </Button>
-          </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 300px) minmax(0, 1fr)', gap: '1rem', alignItems: 'start' }} className="c-workspace-grid">
+        <Card style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', padding: '1rem', maxHeight: '720px', overflowY: 'auto' }}>
+          <form onSubmit={handleSearch} style={{ display: 'flex', gap: '0.35rem' }}>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="Search indexed files/symbols…"
+              aria-label="Search repository index"
+              style={{ flex: 1, padding: '0.5rem 0.65rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-strong)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text)', fontSize: 'var(--text-sm)' }}
+            />
+            <Button type="submit" variant="primary" size="sm" icon={Search} isLoading={searching} />
+          </form>
 
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'minmax(260px, 280px) 1fr minmax(320px, 380px)',
-              gap: '1.25rem',
-              alignItems: 'stretch',
-              minHeight: 'calc(100vh - 200px)',
-            }}
-            className="c-workspace-grid"
-          >
-            {/* Pane 1: File Explorer & Repository Search */}
-            <div
-              style={{
-                backgroundColor: 'var(--surface)',
-                border: '1px solid var(--border-strong)',
-                borderRadius: 'var(--radius-xl)',
-                padding: '1rem',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.85rem',
-                overflowY: 'auto',
-                maxHeight: 'calc(100vh - 200px)',
-                boxShadow: 'var(--shadow-sm)',
-              }}
-              className={mobileTab === 'tree' ? 'c-pane-active' : 'c-pane-mobile-hide'}
-            >
-              {/* Search Form */}
-              <form onSubmit={handleSearch} style={{ display: 'flex', gap: '0.35rem' }}>
-                <input
-                  type="text"
-                  placeholder="Search symbols or files..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '0.5rem 0.75rem',
-                    fontSize: 'var(--text-base)',
-                    backgroundColor: 'var(--surface-subtle)',
-                    border: '1px solid var(--border-strong)',
-                    borderRadius: 'var(--radius-md)',
-                    color: 'var(--text)',
-                    outline: 'none',
-                  }}
-                />
-                <Button type="submit" variant="primary" size="sm" icon={Search} isLoading={searching} />
-              </form>
-
-              {/* Search Results Drawer */}
-              {searchResults.length > 0 && (
-                <div style={{ backgroundColor: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', padding: '0.65rem', maxHeight: '180px', overflowY: 'auto' }}>
-                  <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--fw-bold)', color: 'var(--text-muted)', marginBottom: '0.4rem' }}>
-                    SEARCH RESULTS ({searchResults.length})
-                  </div>
-                  {searchResults.map((r, i) => (
-                    <div
-                      key={i}
-                      onClick={() => handleSelectFile(r.filePath)}
-                      style={{
-                        padding: '0.35rem',
-                        borderRadius: 'var(--radius-sm)',
-                        fontSize: 'var(--text-sm)',
-                        cursor: 'pointer',
-                        color: 'var(--primary)',
-                        textOverflow: 'ellipsis',
-                        overflow: 'hidden',
-                        whiteSpace: 'nowrap',
-                        fontWeight: 500,
-                      }}
-                    >
-                      {r.filePath} {r.line ? `:${r.line}` : ''}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <h4 style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--fw-bold)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                REPOSITORY FILES ({files.length})
-              </h4>
-
-              {loadingFiles ? (
-                <Skeleton height="240px" borderRadius="var(--radius-md)" />
-              ) : (
-                <FileTree files={files} activeFile={selectedFile} onSelectFile={handleSelectFile} />
-              )}
-            </div>
-
-            {/* Pane 2: Source Code Viewer & Analysis Results */}
-            <div
-              style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto', maxHeight: 'calc(100vh - 200px)' }}
-              className={mobileTab === 'code' ? 'c-pane-active' : 'c-pane-mobile-hide'}
-            >
-              {selectedFile ? (
-                <>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      backgroundColor: 'var(--surface)',
-                      padding: '0.75rem 1.25rem',
-                      borderRadius: 'var(--radius-lg)',
-                      border: '1px solid var(--border-strong)',
-                      flexWrap: 'wrap',
-                      gap: '0.75rem',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', overflow: 'hidden' }}>
-                      <FileCode size={20} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 'var(--fw-semibold)', fontSize: 'var(--text-base)', color: 'var(--text)' }}>
-                        {selectedFile}
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                      <Button variant="primary" size="sm" icon={Sparkles} isLoading={analyzing} onClick={() => handleAnalyzeFile('review')}>
-                        AI Review
-                      </Button>
-                      <Button variant="secondary" size="sm" isLoading={analyzing} onClick={() => handleAnalyzeFile('analyse')}>
-                        Deep Analysis
-                      </Button>
-                    </div>
-                  </div>
-
-                  {loadingContent ? (
-                    <Skeleton height="380px" borderRadius="var(--radius-lg)" />
-                  ) : (
-                    <CodeViewer code={fileContent} filename={selectedFile} />
-                  )}
-
-                  {/* Review Results */}
-                  {analysisResult && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', marginTop: '0.75rem' }}>
-                      {typeof analysisResult.score === 'number' && (
-                        <ScoreCard score={analysisResult.score} summary={analysisResult.summary} />
-                      )}
-                      <IssueList issues={analysisResult.issues} onFixIssue={handleGenerateFixForIssue} />
-                      {analysisResult.refactored_code && (
-                        <RefactoredCode code={analysisResult.refactored_code} />
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                  {indexStatus && <ArchitectureViewer index={indexStatus} />}
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      minHeight: '320px',
-                      backgroundColor: 'var(--surface)',
-                      border: '1px dashed var(--border-strong)',
-                      borderRadius: 'var(--radius-xl)',
-                      color: 'var(--text-dim)',
-                      textAlign: 'center',
-                      padding: '2.5rem',
-                    }}
-                  >
-                    <FolderGit2 size={42} style={{ color: 'var(--primary)', marginBottom: '0.75rem' }} />
-                    <h4 style={{ fontSize: 'var(--text-xl)', color: 'var(--text)', fontWeight: 'var(--fw-bold)' }}>
-                      Select a File to Inspect Code
-                    </h4>
-                    <p style={{ fontSize: 'var(--text-md)', maxWidth: '40ch', marginTop: '0.4rem', lineHeight: 'var(--lh-relaxed)' }}>
-                      Choose any file from the explorer tree on the left to view contents, trigger AI analysis, or generate patches.
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Pane 3: AI Developer Assistant & Mentorship Chat */}
-            <div
-              style={{
-                backgroundColor: 'var(--surface)',
-                border: '1px solid var(--border-strong)',
-                borderRadius: 'var(--radius-xl)',
-                padding: '1rem',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.85rem',
-                overflowY: 'auto',
-                maxHeight: 'calc(100vh - 200px)',
-                boxShadow: 'var(--shadow-sm)',
-              }}
-              className={mobileTab === 'ai' ? 'c-pane-active' : 'c-pane-mobile-hide'}
-            >
-              <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
-                <h3 style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--fw-bold)', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text)' }}>
-                  <Sparkles size={18} style={{ color: 'var(--primary)' }} />
-                  AI Engineering Partner
-                </h3>
-
-                <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  <ContextSelector
-                    selectedScope={contextScope}
-                    onSelectScope={setContextScope}
-                    indexed={!!indexStatus}
-                    fileCount={indexStatus?.totalFiles || 0}
-                  />
-
-                  <AnswerModeSelector
-                    selectedMode={answerMode}
-                    onSelectMode={setAnswerMode}
-                  />
-                </div>
+          {searchError && <InlineNotice variant="warning" title="Search unavailable">{searchError}</InlineNotice>}
+          {searchResults && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', padding: '0.5rem', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-muted)' }}>
+                SEARCH RESULTS ({searchResults.results?.length || 0}) — snapshot {String(searchResults.commitSha || '').slice(0, 7)}
               </div>
+              {(searchResults.results || []).map((result, index) => (
+                <button
+                  key={`${result.filePath}-${index}`}
+                  type="button"
+                  onClick={() => handleSelectFile(result.filePath)}
+                  style={{ textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--primary)', fontSize: 'var(--text-sm)', padding: '0.25rem 0', wordBreak: 'break-all' }}
+                >
+                  {result.filePath}{result.line ? `:${result.line}` : ''} <span style={{ color: 'var(--text-dim)' }}>({result.type})</span>
+                </button>
+              ))}
+              {(searchResults.results || []).length === 0 && <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>No indexed matches found.</span>}
+            </div>
+          )}
 
-              {/* Context Transparency Badge */}
-              <div
-                style={{
-                  padding: '0.4rem 0.75rem',
-                  backgroundColor: 'var(--surface-subtle)',
-                  borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--border)',
-                  fontSize: 'var(--text-xs)',
-                  color: 'var(--primary)',
-                  fontWeight: 'var(--fw-semibold)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                }}
-              >
-                <Sparkles size={12} />
-                <span>
-                  AI Context Bound: {contextScope === 'current_file' ? (selectedFile ? `Current File (${selectedFile})` : 'No file selected') : contextScope === 'indexed_repo' ? `Repository (${selectedRepo})` : 'No Context'}
-                </span>
-              </div>
+          <input
+            type="search"
+            value={fileFilter}
+            onChange={(event) => setFileFilter(event.target.value)}
+            placeholder={`Filter ${tree?.files?.length ?? 0} files…`}
+            aria-label="Filter files"
+            style={{ padding: '0.45rem 0.65rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text)', fontSize: 'var(--text-sm)' }}
+          />
 
-              {/* Chat Messages */}
-              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.85rem', minHeight: '240px' }}>
-                {chatMessages.length === 0 ? (
-                  <div style={{ fontSize: 'var(--text-base)', color: 'var(--text-muted)', textAlign: 'center', marginTop: '2.5rem', lineHeight: 'var(--lh-relaxed)' }}>
-                    Ask questions about repository architecture, auth routes, performance, or bug fixes.
+          {treeLoading ? (
+            <Skeleton height="260px" />
+          ) : tree ? (
+            <FileTree files={filteredFiles} activeFile={selectedFile} onSelectFile={handleSelectFile} />
+          ) : (
+            <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>Load a ref to list repository files.</span>
+          )}
+        </Card>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', minWidth: 0 }}>
+          {selectedFile ? (
+            <>
+              <Card style={{ padding: '0.75rem 1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
+                  <FileCode size={18} style={{ color: 'var(--primary)' }} />
+                  <code style={{ color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{selectedFile}</code>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <Button variant="primary" size="sm" icon={Sparkles} isLoading={analyzing} onClick={() => handleReviewFile('review')}>AI review</Button>
+                  <Button variant="secondary" size="sm" icon={Bot} isLoading={analyzing} onClick={() => handleReviewFile('explain')}>Explain</Button>
+                </div>
+              </Card>
+
+              {fileLoading ? <Skeleton height="420px" borderRadius="var(--radius-lg)" /> : (
+                <CodeViewer code={fileContent} filename={selectedFile} language={getLanguageFromPath(selectedFile)} height="440px" readOnly />
+              )}
+
+              {analysisError && <InlineNotice variant="warning" title="AI request was not completed">{analysisError}</InlineNotice>}
+
+              {analysis && (
+                <Card style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <strong style={{ color: 'var(--text)' }}>{analysis.type === 'explain' ? 'Code explanation' : 'AI code review'}</strong>
+                    <Badge variant={analysis.state === 'completed' ? 'success' : analysis.state === 'partial' ? 'warning' : 'danger'} size="sm">
+                      state: {analysis.state || 'unknown'}
+                    </Badge>
+                    {analysis.meta?.provider && <Badge variant="neutral" size="sm">{analysis.meta.provider} / {analysis.meta.model}</Badge>}
+                    {analysis.meta?.budget?.truncated && <Badge variant="warning" size="sm">input truncated</Badge>}
                   </div>
-                ) : (
-                  chatMessages.map((msg, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                        maxWidth: '92%',
-                        padding: '0.75rem 1rem',
-                        borderRadius: 'var(--radius-lg)',
-                        fontSize: 'var(--text-base)',
-                        lineHeight: 'var(--lh-relaxed)',
-                        backgroundColor: msg.role === 'user' ? 'var(--primary)' : 'var(--surface-elevated)',
-                        color: msg.role === 'user' ? 'var(--text-inverse)' : 'var(--text)',
-                        border: msg.role === 'user' ? 'none' : '1px solid var(--border)',
-                        whiteSpace: 'pre-wrap',
-                      }}
-                    >
-                      {typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content, null, 2)}
-                      {msg.improved_code && (
-                        <pre style={{ marginTop: '0.6rem', padding: '0.65rem 0.85rem', backgroundColor: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', overflowX: 'auto', fontSize: 'var(--text-sm)', border: '1px solid var(--border)', fontFamily: 'var(--font-mono)' }}>
-                          <code>{msg.improved_code}</code>
-                        </pre>
-                      )}
-                      {msg.cited_files && msg.cited_files.length > 0 && (
-                        <div style={{ marginTop: '0.5rem', fontSize: 'var(--text-sm)', color: 'var(--primary)', fontWeight: 'var(--fw-semibold)' }}>
-                          Cites: {msg.cited_files.join(', ')}
+                  {analysis.type === 'explain' ? (
+                    <>
+                      <p style={{ whiteSpace: 'pre-wrap', color: 'var(--text)' }}>{analysis.explanation || 'No explanation returned.'}</p>
+                      {Array.isArray(analysis.key_concepts) && analysis.key_concepts.length > 0 && (
+                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                          {analysis.key_concepts.map((concept) => <Badge key={concept} variant="info" size="sm">{concept}</Badge>)}
                         </div>
                       )}
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {/* Chat Input */}
-              <form onSubmit={handleSendChat} style={{ display: 'flex', gap: '0.5rem', borderTop: '1px solid var(--border)', paddingTop: '0.75rem' }}>
-                <input
-                  type="text"
-                  placeholder="Ask about repo architecture, bugs..."
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  style={{
-                    flex: 1,
-                    padding: '0.55rem 0.85rem',
-                    fontSize: 'var(--text-base)',
-                    backgroundColor: 'var(--surface-subtle)',
-                    border: '1px solid var(--border-strong)',
-                    borderRadius: 'var(--radius-md)',
-                    color: 'var(--text)',
-                    outline: 'none',
-                  }}
-                />
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  isLoading={sendingChat}
-                >
-                  Send
-                </Button>
-              </form>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
+                        <span>Score: <strong style={{ color: 'var(--text)' }}>{typeof analysis.score === 'number' ? analysis.score : 'not provided'}</strong></span>
+                        <span>Issues: <strong style={{ color: 'var(--text)' }}>{analysis.issues?.length ?? 0}</strong></span>
+                        {analysis.validation?.droppedIssues > 0 && <span>Dropped malformed: {analysis.validation.droppedIssues}</span>}
+                        {analysis.validation?.invalidLineNumbers > 0 && <span>Unverified lines removed: {analysis.validation.invalidLineNumbers}</span>}
+                      </div>
+                      <p style={{ color: 'var(--text)' }}>{analysis.summary}</p>
+                      {(analysis.issues || []).map((issue) => (
+                        <div key={issue.id || `${issue.type}-${issue.line}-${issue.description}`} style={{ padding: '0.75rem', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}>
+                          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.35rem' }}>
+                            <Badge variant={issue.severity === 'critical' || issue.severity === 'high' ? 'danger' : issue.severity === 'medium' ? 'warning' : 'neutral'} size="sm">{issue.severity}</Badge>
+                            <Badge variant="neutral" size="sm">{issue.type}</Badge>
+                            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                              {issue.line ? `line ${issue.line}${issue.lineVerified ? ' (verified)' : ''}` : 'line not verified'} · confidence {issue.confidence} · {issue.validationStatus || 'NOT_VALIDATED'}
+                            </span>
+                          </div>
+                          <p style={{ color: 'var(--text)' }}>{issue.description}</p>
+                          {issue.impact && <p style={{ fontSize: 'var(--text-sm)' }}>Impact: {issue.impact}</p>}
+                          {issue.fix && <p style={{ fontSize: 'var(--text-sm)' }}>Suggested fix: <code>{issue.fix}</code></p>}
+                        </div>
+                      ))}
+                      {analysis.refactored_code && (
+                        <CodeViewer code={analysis.refactored_code} filename={`refactored-${selectedFile}`} height="280px" readOnly />
+                      )}
+                    </>
+                  )}
+                </Card>
+              )}
+            </>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+              <EmptyState
+                icon={FileCode}
+                title="Select a file to inspect"
+                description="Choose a file from the tree or search results. Files are fetched at the selected ref through the installation-scoped GitHub client."
+              />
+              <Card style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ color: 'var(--text-muted)', fontSize: 'var(--text-sm)' }}>Next steps for this repository:</span>
+                <Button variant="secondary" size="sm" icon={CheckCircle2} onClick={() => setSelectedFile('')}>Indexed snapshot {displaySnapshot ? 'ready' : 'not created'}</Button>
+                <Button variant="secondary" size="sm" icon={Shield} onClick={() => { window.location.href = `/security?repo=${repository.id}`; }}>Security Center</Button>
+                <Button variant="secondary" size="sm" icon={Boxes} onClick={() => { window.location.href = `/architecture?repo=${repository.id}`; }}>Architecture</Button>
+                <Button variant="secondary" size="sm" icon={Wrench} onClick={() => { window.location.href = `/fixes?repo=${repository.id}`; }}>Fixes</Button>
+              </Card>
             </div>
-          </div>
-        </>
-      )}
-
-      {/* Diff Viewer Modal */}
-      {activePatch && (
-        <DiffViewer
-          changeRequest={activePatch}
-          onApply={(newCode) => {
-            setFileContent(newCode);
-            setNotice({
-              variant: 'success',
-              title: 'Patch applied to local code viewer',
-              message: 'No changes were pushed to GitHub.',
-            });
-            setActivePatch(null);
-          }}
-          onReject={() => setActivePatch(null)}
-          onClose={() => setActivePatch(null)}
-        />
-      )}
+          )}
+        </div>
+      </div>
     </div>
   );
 }

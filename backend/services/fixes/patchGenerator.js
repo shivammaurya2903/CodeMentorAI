@@ -1,17 +1,52 @@
 /**
- * Safe Code Patch & Diff Generation Engine
- * Produces structured ChangeRequest patches with unified diff visualization,
- * rationale, risk metrics, and non-destructive apply workflows.
+ * Safe Code Patch & Unified Diff Generation Engine.
+ *
+ * Uses the `diff` package's structured patch output to produce a real unified
+ * diff with hunks and context lines instead of a naive line-by-line compare.
  */
 
 const crypto = require('crypto');
+const { structuredPatch } = require('diff');
+
+function normalizeNewlines(value) {
+  return String(value ?? '').replace(/\r\n/g, '\n');
+}
+
+function formatHunk(hunk) {
+  const header = `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`;
+  return [header, ...hunk.lines];
+}
 
 /**
- * Generate a ChangeRequest object
+ * Generate a proper unified diff.
  */
-function createChangeRequest({ filePath, originalCode, proposedCode, reason, risk = 'Low', verificationStatus = 'Pending Verification' }) {
-  const id = `patch_${crypto.randomBytes(6).toString('hex')}`;
+function generateUnifiedDiff(original = '', proposed = '', filePath = 'file.js') {
+  const before = normalizeNewlines(original);
+  const after = normalizeNewlines(proposed);
+  if (before === after) return '';
+  const patch = structuredPatch(`a/${filePath}`, `b/${filePath}`, before, after, '', '', { context: 3 });
+  const lines = [`--- a/${filePath}`, `+++ b/${filePath}`];
+  for (const hunk of patch.hunks) {
+    lines.push(...formatHunk(hunk));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Generate a ChangeRequest object.
+ */
+function createChangeRequest({
+  filePath,
+  originalCode,
+  proposedCode,
+  reason,
+  risk = 'Low',
+  verificationStatus = 'Not validated',
+}) {
+  const id = `patch_${crypto.randomUUID ? crypto.randomUUID().slice(0, 12) : crypto.randomBytes(6).toString('hex')}`;
   const diff = generateUnifiedDiff(originalCode, proposedCode, filePath);
+  const changed = normalizeNewlines(originalCode) !== normalizeNewlines(proposedCode);
+  const riskLabel = ['Low', 'Medium', 'High'].includes(risk) ? risk : 'Low';
 
   return {
     id,
@@ -19,38 +54,16 @@ function createChangeRequest({ filePath, originalCode, proposedCode, reason, ris
     originalCode,
     proposedCode,
     diff,
+    changed,
     reason: reason || 'Refactored code to resolve quality or security issues.',
-    risk: ['Low', 'Medium', 'High'].includes(risk) ? risk : 'Low',
-    verificationStatus,
+    risk: riskLabel,
+    verificationStatus: changed ? verificationStatus : 'Not applied — proposed code is unchanged',
+    verification: {
+      status: changed ? 'not_validated' : 'failed',
+      message: changed ? 'Static proposal only; not verified by tests.' : 'AI returned unchanged code; no fix was produced.',
+    },
     createdAt: new Date().toISOString(),
   };
-}
-
-/**
- * Simple Unified Diff Generator for UI side-by-side or line diff view
- */
-function generateUnifiedDiff(original = '', proposed = '', filePath = 'file.js') {
-  const origLines = original.split('\n');
-  const propLines = proposed.split('\n');
-
-  const diffLines = [];
-  diffLines.push(`--- a/${filePath}`);
-  diffLines.push(`+++ b/${filePath}`);
-
-  const maxLen = Math.max(origLines.length, propLines.length);
-  for (let i = 0; i < maxLen; i++) {
-    const o = origLines[i];
-    const p = propLines[i];
-
-    if (o === p) {
-      if (o !== undefined) diffLines.push(`  ${o}`);
-    } else {
-      if (o !== undefined) diffLines.push(`- ${o}`);
-      if (p !== undefined) diffLines.push(`+ ${p}`);
-    }
-  }
-
-  return diffLines.join('\n');
 }
 
 module.exports = {

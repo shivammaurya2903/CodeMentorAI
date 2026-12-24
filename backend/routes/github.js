@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const crypto = require('crypto');
 const { reviewCode, analyseCode } = require('../services/aiService');
 const {
@@ -98,27 +98,8 @@ function looksLikeGitHubToken(token) {
 }
 
 async function ensureGitHubSession(req, res) {
-  const existingSessionToken = (await getUserToken(req.sessionID))?.access_token;
-  const authHeader = req.headers.authorization || '';
-  if (authHeader.startsWith('Bearer ')) {
-    const rawToken = authHeader.slice('Bearer '.length).trim();
-    const token = normalizeBearerToken(rawToken);
-
-    if (token && looksLikeGitHubToken(token)) {
-      if (token !== existingSessionToken) {
-        await setUserToken(req.sessionID, token);
-      }
-      req.session.githubConnected = true;
-      return true;
-    }
-
-    if (!existingSessionToken) {
-      req.session.githubConnected = false;
-      res.status(401).json({ error: 'Invalid GitHub token. Reconnect GitHub.' });
-      return false;
-    }
-  }
-
+  // Client-supplied Authorization bearer tokens are no longer accepted for
+  // repository ingestion; only the server-side OAuth session token is used.
   const userData = await getUserToken(req.sessionID);
   if (!userData?.access_token) {
     req.session.githubConnected = false;
@@ -340,7 +321,6 @@ router.get('/status', asyncHandler(async (req, res) => {
 
   res.json({
     connected: hasToken && !!req.session.githubConnected,
-    sessionId: req.sessionID,
     hasToken,
   });
 }));
@@ -408,4 +388,5 @@ router.get('/repos/:owner/:repo/file/*', asyncHandler(async (req, res) => {
 }));
 
 module.exports = router;
+
 

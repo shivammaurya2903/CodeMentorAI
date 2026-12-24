@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+﻿import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { githubService } from '../services/githubService';
 import { api } from '../services/api';
 
@@ -22,7 +22,7 @@ function normalizeUser(profile = {}) {
     avatarUrl: profile.avatarUrl || profile.avatar_url || '',
     avatar_url: profile.avatar_url || profile.avatarUrl || '',
     bio: profile.bio || '',
-    html_url: profile.html_url || '',
+    html_url: profile.html_url || profile.htmlUrl || '',
     ...profile,
   };
 }
@@ -44,9 +44,9 @@ export function GithubAuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     try {
-      await api.post('/api/github/logout');
-    } catch (err) {
-      console.warn('Backend logout error:', err);
+      await api.post('/api/v1/auth/logout');
+    } catch {
+      try { await api.post('/api/github/logout'); } catch { void 0; }
     } finally {
       setConnected(false);
       setUser(null);
@@ -71,26 +71,35 @@ export function GithubAuthProvider({ children }) {
   const refreshStatus = useCallback(async () => {
     setLoading(true);
     setError(null);
-
     try {
-      const res = await api.get('/api/github/status');
-      const isConnected = !!(res && (res.connected === true || res.connected === 'true' || res.connected === 1));
+      const res = await api.get('/api/v1/auth/me');
+      const isConnected = Boolean(res?.authenticated && res?.user);
       setConnected(isConnected);
-
       if (isConnected) {
-        try {
-          const profile = await api.get('/api/github/user');
-          const normalizedUser = normalizeUser(profile);
-          setUser(normalizedUser);
-          localStorage.setItem('github_user_cache', JSON.stringify(normalizedUser));
-        } catch (profileErr) {
-          console.warn('Profile fetch warning (non-fatal):', profileErr);
-        }
+        const normalizedUser = normalizeUser(res.user);
+        setUser(normalizedUser);
+        localStorage.setItem('github_user_cache', JSON.stringify(normalizedUser));
       } else {
-        localStorage.removeItem('github_user_cache');
-        setUser(null);
+        // Legacy fallback
+        try {
+          const legacy = await api.get('/api/github/status');
+          const legacyConnected = !!(legacy && (legacy.connected === true || legacy.connected === 'true' || legacy.connected === 1));
+          setConnected(legacyConnected);
+          if (legacyConnected) {
+            const profile = await api.get('/api/github/user');
+            const normalizedUser = normalizeUser(profile);
+            setUser(normalizedUser);
+            localStorage.setItem('github_user_cache', JSON.stringify(normalizedUser));
+          } else {
+            localStorage.removeItem('github_user_cache');
+            setUser(null);
+          }
+          return legacyConnected;
+        } catch {
+          localStorage.removeItem('github_user_cache');
+          setUser(null);
+        }
       }
-
       return isConnected;
     } catch (err) {
       console.error('AUTH STATUS ERROR:', err);
@@ -102,9 +111,7 @@ export function GithubAuthProvider({ children }) {
     }
   }, []);
 
-  useEffect(() => {
-    refreshStatus();
-  }, [refreshStatus]);
+  useEffect(() => { refreshStatus(); }, [refreshStatus]);
 
   const setUserProfile = useCallback((profile) => {
     if (profile) {
@@ -120,20 +127,7 @@ export function GithubAuthProvider({ children }) {
   }, []);
 
   return (
-    <GithubAuthContext.Provider
-      value={{
-        connected,
-        setConnected,
-        user,
-        loading,
-        error,
-        refreshStatus,
-        login,
-        connectGitHub: login,
-        logout,
-        setUserProfile,
-      }}
-    >
+    <GithubAuthContext.Provider value={{ connected, setConnected, user, loading, error, refreshStatus, login, connectGitHub: login, logout, setUserProfile }}>
       {children}
     </GithubAuthContext.Provider>
   );
@@ -141,8 +135,6 @@ export function GithubAuthProvider({ children }) {
 
 export function useGithubAuth() {
   const context = useContext(GithubAuthContext);
-  if (!context) {
-    throw new Error('useGithubAuth must be used within a GithubAuthProvider');
-  }
+  if (!context) throw new Error('useGithubAuth must be used within a GithubAuthProvider');
   return context;
 }

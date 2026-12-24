@@ -1,0 +1,23 @@
+# Dependencies and local state must never enter the image.
+node_modules/
+**/node_modules/
+.git/
+.gitignore
+.mimosa/
+docs/
+scripts/
+frontend/dist/
+**/.env
+**/.env.*
+!**/.env.example
+backend/.env
+frontend/.env
+*.log
+*.FRONTEND_ACESS_GUIDE.md
+*.SETUP_GUIDE.md
+coverage/
+.nyc_output/
+e2e/test-results/
+e2e/playwright-report/
+.vscode/
+.idea/

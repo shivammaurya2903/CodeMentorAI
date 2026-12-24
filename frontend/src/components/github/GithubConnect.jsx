@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { Github, ArrowRight, CheckCircle, LogOut } from 'lucide-react';
 import { Card, Badge } from '../ui/Card';
 import { Button } from '../ui/Button';
@@ -71,7 +71,7 @@ export function GithubConnect() {
                 </Badge>
               </div>
               <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', margin: 0 }}>
-                @{username} • GitHub OAuth Active
+                @{username} â€¢ GitHub OAuth Active
               </p>
             </div>
           </div>
@@ -157,3 +157,4 @@ export function GithubConnect() {
     </Card>
   );
 }
+

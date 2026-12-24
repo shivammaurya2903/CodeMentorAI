@@ -40,27 +40,31 @@ export async function fetchCsrfToken(forceFresh = false) {
   }
 
   csrfTokenPromise = (async () => {
+    const endpoints = [`${API_BASE_URL}/api/v1/auth/csrf`, `${API_BASE_URL}/api/csrf-token`];
+    let lastError = null;
     try {
-      const url = `${API_BASE_URL}/api/csrf-token`;
-      const res = await fetch(url, {
-        method: 'GET',
-        credentials: 'include',
-        headers: {
-          Accept: 'application/json',
-        },
-      });
-
-      if (!res.ok) {
-        throw new Error(`CSRF token fetch failed with status: ${res.status}`);
+      for (const url of endpoints) {
+        try {
+          const res = await fetch(url, {
+            method: 'GET',
+            credentials: 'include',
+            headers: { Accept: 'application/json' },
+          });
+          if (!res.ok) {
+            lastError = new Error(`CSRF token fetch failed with status: ${res.status}`);
+            continue;
+          }
+          const data = await res.json();
+          const token = data?.csrfToken || data?.data?.csrfToken || null;
+          if (token) {
+            csrfToken = token;
+            return csrfToken;
+          }
+        } catch (err) {
+          lastError = err;
+        }
       }
-
-      const data = await res.json();
-      if (!data?.csrfToken) {
-        throw new Error('CSRF token not present in response');
-      }
-
-      csrfToken = data.csrfToken;
-      return csrfToken;
+      throw lastError || new Error('CSRF token not available');
     } finally {
       csrfTokenPromise = null;
     }
@@ -172,11 +176,23 @@ async function request(endpoint, options = {}) {
   }
 }
 
+function unwrap(payload) {
+  if (payload && typeof payload === 'object' && payload.success === true && Object.prototype.hasOwnProperty.call(payload, 'data')) {
+    return payload.data;
+  }
+  return payload;
+}
+
 export const api = {
-  get: (endpoint, headers = {}) => request(endpoint, { method: 'GET', headers }),
-  post: (endpoint, body, headers = {}) =>
-    request(endpoint, { method: 'POST', body: JSON.stringify(body), headers }),
-  put: (endpoint, body, headers = {}) =>
-    request(endpoint, { method: 'PUT', body: JSON.stringify(body), headers }),
-  delete: (endpoint, headers = {}) => request(endpoint, { method: 'DELETE', headers }),
+  get: async (endpoint, headers = {}) => unwrap(await request(endpoint, { method: 'GET', headers })),
+  post: async (endpoint, body, headers = {}) =>
+    unwrap(await request(endpoint, { method: 'POST', body: JSON.stringify(body), headers })),
+  put: async (endpoint, body, headers = {}) =>
+    unwrap(await request(endpoint, { method: 'PUT', body: JSON.stringify(body), headers })),
+  patch: async (endpoint, body, headers = {}) =>
+    unwrap(await request(endpoint, { method: 'PATCH', body: JSON.stringify(body), headers })),
+  delete: async (endpoint, headers = {}, options = {}) =>
+    unwrap(await request(endpoint, { method: 'DELETE', headers, ...options })),
+  raw: request,
+  unwrap,
 };

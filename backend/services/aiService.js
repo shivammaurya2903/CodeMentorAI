@@ -1,5 +1,7 @@
 require("dotenv").config();
 const OpenAI = require("openai");
+const config = require('../config');
+const { AppError } = require('../lib/errors');
 const { buildChatPrompt, buildReviewPrompt, buildSecurityPrompt, buildPerformancePrompt, buildPatchPrompt } = require("./ai/promptService");
 const { sanitizeChatResponse, sanitizeReviewResponse, sanitizeSecurityResponse, sanitizePerformanceResponse, sanitizePatchResponse } = require("./ai/responseValidator");
 const { redactSecrets } = require("./repository/secretDetector");
@@ -8,39 +10,34 @@ const pino = require('pino');
 
 const logger = pino({ name: 'aiService' });
 
-const openai = new OpenAI({
-  apiKey: process.env.GROQ_API_KEY,
-  baseURL: "https://api.groq.com/openai/v1"
-});
+function ensureLegacyAiAllowed() {
+  if (!config.ai.enabled) throw new AppError('AI is disabled', 403, 'AI_DISABLED');
+  if (!config.ai.groqApiKey) throw new AppError('AI provider not configured', 503, 'AI_NOT_CONFIGURED');
+}
+
+function getOpenAI() {
+  ensureLegacyAiAllowed();
+  return new OpenAI({
+    apiKey: config.ai.groqApiKey,
+    baseURL: config.ai.groqBaseUrl,
+  });
+}
 
 async function safeJsonParse(content, fallback) {
-  function escapeRegExp(str) {
-    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
   function extractJsonCandidates(text) {
     const candidates = [];
-
-    // ```json ... ```
     let m = text.match(/```json\s*\n([\s\S]*?)\n\s*```/i);
     if (m && m[1]) candidates.push(m[1].trim());
-
-    // ``` ... ```
     m = text.match(/```\s*\n([\s\S]*?)\n\s*```/i);
     if (m && m[1]) candidates.push(m[1].trim());
-
-    // Full content if JSON-like
     const trimmed = text.trim();
     if (trimmed.startsWith('{')) {
       candidates.push(trimmed);
     }
-
     const unique = [...new Set(candidates)].sort((a, b) => b.length - a.length).slice(0, 3);
     return unique;
   }
-
   const candidates = extractJsonCandidates(content);
-
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
     try {
@@ -49,17 +46,13 @@ async function safeJsonParse(content, fallback) {
         .replace(/\s+/g, ' ')
         .replace(/,\s*([}\]])/g, '$1')
         .trim();
-
       const parsed = JSON.parse(cleaned);
-
       if (Object.keys(fallback).some(key => parsed.hasOwnProperty(key))) {
         return parsed;
       }
     } catch {
-      // Continue to next candidate
     }
   }
-
   return fallback;
 }
 
@@ -77,18 +70,17 @@ function logGroqError(error) {
 }
 
 function getGroqModel() {
-  return process.env.GROQ_MODEL || "llama-3.1-8b-instant";
+  return config.ai.model || "llama-3.1-8b-instant";
 }
 
 async function createGroqCompletion(messages, retries = 2) {
+  const openai = getOpenAI();
   const model = getGroqModel();
   let lastError = null;
-
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController();
-    const timeoutMs = Number(process.env.GROQ_TIMEOUT_MS || 15000);
+    const timeoutMs = Number(config.ai.timeoutMs || 15000);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-
     try {
       const response = await openai.chat.completions.create(
         {
@@ -103,7 +95,6 @@ async function createGroqCompletion(messages, retries = 2) {
     } catch (error) {
       clearTimeout(timer);
       lastError = error;
-
       if (isGroqJsonGenerationError(error)) {
         try {
           return await openai.chat.completions.create({
@@ -114,28 +105,24 @@ async function createGroqCompletion(messages, retries = 2) {
           lastError = retryErr;
         }
       }
-
       const isTransient =
         error.name === 'AbortError' ||
         error.status === 429 ||
         (error.status && error.status >= 500);
-
       if (isTransient && attempt < retries) {
         const backoff = (attempt + 1) * 1000;
         await new Promise((resolve) => setTimeout(resolve, backoff));
         continue;
       }
-
       break;
     }
   }
-
   throw lastError;
 }
 
 async function chatWithAI(paramsOrMessage, codeArg, languageArg, optionsArg = {}) {
+  ensureLegacyAiAllowed();
   let message, code, language, history, mode, scope, repoContext, currentFilePath, selectedFiles, index;
-
   if (typeof paramsOrMessage === 'object' && paramsOrMessage !== null) {
     message = paramsOrMessage.message || '';
     code = paramsOrMessage.code || paramsOrMessage.context || '';
@@ -159,7 +146,6 @@ async function chatWithAI(paramsOrMessage, codeArg, languageArg, optionsArg = {}
     selectedFiles = optionsArg.selectedFiles || [];
     index = optionsArg.index || null;
   }
-
   let contextInfo;
   if (repoContext) {
     const repoText = typeof repoContext === 'string' ? repoContext : JSON.stringify(repoContext, null, 2);
@@ -183,37 +169,33 @@ async function chatWithAI(paramsOrMessage, codeArg, languageArg, optionsArg = {}
   } else {
     contextInfo = buildContext({ scope: 'no_context', userQuery: message });
   }
-
   const { systemPrompt, userPrompt } = buildChatPrompt({
     message,
     mode,
     context: contextInfo.contextText,
     citedFiles: contextInfo.citedFiles,
   });
-
   const historyMessages = Array.isArray(history)
     ? history
         .filter((h) => h && (h.role === 'user' || h.role === 'assistant') && typeof h.content === 'string')
         .slice(-10)
         .map((h) => ({ role: h.role, content: h.content }))
     : [];
-
   try {
     const response = await createGroqCompletion([
       { role: "system", content: systemPrompt },
       ...historyMessages,
       { role: "user", content: userPrompt }
     ]);
-
     const content = response.choices?.[0]?.message?.content || "";
     const parsed = await safeJsonParse(content, {
-      reply: content || "I have analyzed your query.",
+      reply: content || "AI response unavailable.",
       cited_files: contextInfo.citedFiles || [],
       fix: "",
       improved_code: ""
     });
     return sanitizeChatResponse(parsed, {
-      reply: content || "I have analyzed your query.",
+      reply: content || "AI response unavailable.",
       cited_files: contextInfo.citedFiles || [],
       fix: "",
       improved_code: ""
@@ -228,6 +210,7 @@ async function chatWithAI(paramsOrMessage, codeArg, languageArg, optionsArg = {}
 }
 
 async function explainCode(code, language) {
+  ensureLegacyAiAllowed();
   const redacted = redactSecrets(code || '');
   const systemPrompt = `You are an expert code explainer. Explain provided code step by step. Return ONLY valid JSON:
 {
@@ -235,15 +218,12 @@ async function explainCode(code, language) {
   "key_concepts": ["list", "of", "concepts"],
   "improvements": "suggested enhancements"
 }`;
-
   const userPrompt = `Explain this code:\nLanguage: ${language || "unknown"}\n\n\`\`\`\n${redacted}\n\`\`\``;
-
   try {
     const response = await createGroqCompletion([
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt }
     ]);
-
     const content = response.choices[0].message.content;
     return safeJsonParse(content, { explanation: "Explanation unavailable", key_concepts: [], improvements: "" });
   } catch (error) {
@@ -253,6 +233,7 @@ async function explainCode(code, language) {
 }
 
 async function analyseCode(code, language, issue) {
+  ensureLegacyAiAllowed();
   const redacted = redactSecrets(code || '');
   const systemPrompt = `You are an expert code debugger and analyzer. Analyze code for bugs, performance issues, and security vulnerabilities. Return ONLY valid JSON:
 {
@@ -260,17 +241,14 @@ async function analyseCode(code, language, issue) {
   "fixes": "step-by-step fixes",
   "fixed_code": "complete corrected code"
 }`;
-
   const userPrompt = `Analyze and fix this code. Issue reported: ${issue || "general review"}\nLanguage: ${language || "unknown"}\n\n\`\`\`\n${redacted}\n\`\`\``;
-
   try {
     const response = await createGroqCompletion([
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt }
     ]);
-
     const content = response.choices[0].message.content;
-    return safeJsonParse(content, { analysis: "Analysis unavailable", fixes: "", fixed_code: code });
+    return safeJsonParse(content, { analysis: "AI analysis unavailable", fixes: "", fixed_code: "" });
   } catch (error) {
     logGroqError(error);
     throw new Error(`AI service failed: ${error.message}`);
@@ -278,17 +256,16 @@ async function analyseCode(code, language, issue) {
 }
 
 async function reviewCode(code, language, filePath = '') {
+  ensureLegacyAiAllowed();
   const redacted = redactSecrets(code || '', filePath);
   const { systemPrompt, userPrompt } = buildReviewPrompt({ code: redacted, language, filePath });
-
   try {
     const response = await createGroqCompletion([
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt }
     ]);
-
     const content = response.choices[0].message.content;
-    const parsed = await safeJsonParse(content, { score: 75, summary: "Review unavailable", issues: [], improvements: [], refactored_code: code });
+    const parsed = await safeJsonParse(content, { score: null, summary: "AI review unavailable", issues: [], improvements: [], refactored_code: "" });
     return sanitizeReviewResponse(parsed, code);
   } catch (error) {
     logGroqError(error);
@@ -297,17 +274,16 @@ async function reviewCode(code, language, filePath = '') {
 }
 
 async function generateSecurityAudit(code, filePath = '') {
+  ensureLegacyAiAllowed();
   const redacted = redactSecrets(code || '', filePath);
   const { systemPrompt, userPrompt } = buildSecurityPrompt({ code: redacted, filePath });
-
   try {
     const response = await createGroqCompletion([
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt }
     ]);
-
     const content = response.choices[0].message.content;
-    const parsed = await safeJsonParse(content, { summary: "Audit complete", findings: [] });
+    const parsed = await safeJsonParse(content, { summary: "AI security audit unavailable", findings: [] });
     return sanitizeSecurityResponse(parsed);
   } catch (error) {
     logGroqError(error);
@@ -316,17 +292,16 @@ async function generateSecurityAudit(code, filePath = '') {
 }
 
 async function generatePerformanceAudit(code, filePath = '') {
+  ensureLegacyAiAllowed();
   const redacted = redactSecrets(code || '', filePath);
   const { systemPrompt, userPrompt } = buildPerformancePrompt({ code: redacted, filePath });
-
   try {
     const response = await createGroqCompletion([
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt }
     ]);
-
     const content = response.choices[0].message.content;
-    const parsed = await safeJsonParse(content, { summary: "Performance complete", findings: [] });
+    const parsed = await safeJsonParse(content, { summary: "AI performance audit unavailable", findings: [] });
     return sanitizePerformanceResponse(parsed);
   } catch (error) {
     logGroqError(error);
@@ -335,17 +310,16 @@ async function generatePerformanceAudit(code, filePath = '') {
 }
 
 async function generateFixPatch({ filePath, originalCode, issueDescription, requestedFix }) {
+  ensureLegacyAiAllowed();
   const redacted = redactSecrets(originalCode || '', filePath);
   const { systemPrompt, userPrompt } = buildPatchPrompt({ filePath, originalCode: redacted, issueDescription, requestedFix });
-
   try {
     const response = await createGroqCompletion([
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt }
     ]);
-
     const content = response.choices[0].message.content;
-    const parsed = await safeJsonParse(content, { filePath, reason: issueDescription, risk: 'Low', proposedCode: originalCode, explanation: '' });
+    const parsed = await safeJsonParse(content, { filePath, reason: '', risk: 'unknown', proposedCode: '', explanation: '' });
     return sanitizePatchResponse(parsed, originalCode, filePath);
   } catch (error) {
     logGroqError(error);

@@ -1,5 +1,6 @@
 require('dotenv').config();
-const { Octokit } = require('@octokit/rest');
+let Octokit;
+async function getOctokitClass(){ if(Octokit) return Octokit; const mod = await import('@octokit/rest'); Octokit = mod.Octokit; return Octokit; }
 const pino = require('pino');
 
 const logger = pino({ name: 'githubService' });
@@ -174,7 +175,8 @@ async function getOctokit(sessionId) {
   if (!userData?.access_token) {
     throw new Error('No GitHub token found for session. Connect GitHub first.');
   }
-  return new Octokit({ auth: userData.access_token });
+  const OctokitClass = await getOctokitClass();
+  return new OctokitClass({ auth: userData.access_token });
 }
 
 function parseRepoFullName(repoFullName) {
@@ -239,7 +241,9 @@ async function getRepository(sessionId, owner, repo) {
 }
 
 // GET repo files/tree (with truncation protection & limits)
-async function getRepoFiles(sessionId, repo) {
+async function getRepoFiles(sessionIdOrRepo, repoMaybe) {
+  const repo = repoMaybe || sessionIdOrRepo;
+  const sessionId = repoMaybe ? sessionIdOrRepo : null;
   const octokit = await getOctokit(sessionId);
   const { owner, repo: repoName } = parseRepoFullName(repo);
 
@@ -290,7 +294,11 @@ async function getRepoFiles(sessionId, repo) {
 }
 
 // GET file content
-async function getFileContent(sessionId, repo, path) {
+async function getFileContent(sessionIdOrRepo, repoOrPath, pathMaybe) {
+  const hasSession = Boolean(pathMaybe);
+  const sessionId = hasSession ? sessionIdOrRepo : null;
+  const repo = hasSession ? repoOrPath : sessionIdOrRepo;
+  const path = hasSession ? pathMaybe : repoOrPath;
   const octokit = await getOctokit(sessionId);
   const { owner, repo: repoName } = parseRepoFullName(repo);
   const { data } = await octokit.rest.repos.getContent({
@@ -339,4 +347,7 @@ module.exports = {
   removeUserToken,
   userTokens, // exposed for routes
 };
+
+
+
 

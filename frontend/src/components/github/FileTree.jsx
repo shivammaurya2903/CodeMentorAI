@@ -98,26 +98,33 @@ export function FileTree({ files = [], activeFile, onSelectFile }) {
     );
   }
 
-  const tree = {};
+  // Null-prototype tree nodes prevent prototype pollution from path segments
+  // such as __proto__, constructor or prototype.
+  const tree = Object.create(null);
+  const defineKey = (target, key, value) => {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  };
   files.forEach((file) => {
     const filePath = typeof file === 'string' ? file : file?.path;
-    if (!filePath) return;
-    const parts = filePath.split('/');
+    if (!filePath || typeof filePath !== 'string') return;
+    const parts = filePath.replace(/\\/g, '/').split('/').filter(Boolean);
+    if (parts.some((part) => part === '.' || part === '..')) return;
     let current = tree;
     for (let i = 0; i < parts.length - 1; i++) {
       const part = parts[i];
-      if (!current[part]) {
-        current[part] = {
+      const existing = Object.prototype.hasOwnProperty.call(current, part) ? current[part] : null;
+      if (!existing || existing.type !== 'folder') {
+        defineKey(current, part, {
           type: 'folder',
           name: part,
-          children: {},
+          children: Object.create(null),
           path: parts.slice(0, i + 1).join('/'),
-        };
+        });
       }
       current = current[part].children;
     }
     const filename = parts[parts.length - 1];
-    current[filename] = { type: 'file', name: filename, path: filePath };
+    defineKey(current, filename, { type: 'file', name: filename, path: filePath });
   });
 
   return (
